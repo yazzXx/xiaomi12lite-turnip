@@ -47,6 +47,9 @@ installs as `vulkan.adreno.so`.
   requested from QTI gralloc and the private handle is decoded correctly even
   though Android 16 no longer writes the legacy `gmsm` magic. This avoids the
   linear-buffer fallback and its bandwidth cost / distorted output.
+* Imports Qualcomm-private YUV buffers (`0x7FA30C06` /
+  `YCbCr_420_SP_VENUS_UBWC` and friends) through `libgrallocutils.so`, so hwui
+  can keep rendering video frames on Vulkan instead of aborting.
 * Only public/LLNDK platform libraries are listed in `DT_NEEDED`:
   `libc`, `libm`, `libdl`, `liblog`, `libz`, `libsync`, `libnativewindow`.
 
@@ -95,6 +98,7 @@ src/compat/
 patches/
   0001-...patch         modern Qualcomm UBWC detection without the gmsm magic
   0002-...patch         request UBWC-compressed swapchain buffers
+  0003-...patch         import Qualcomm-private YUV buffers (video/camera)
 docs/
   DEVICE.md          verified device facts and stock-driver analysis
   BUILD.md           build environment, flags, internals
