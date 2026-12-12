@@ -43,6 +43,10 @@ installs as `vulkan.adreno.so`.
 * Android WSI + gralloc support. `libhardware` is resolved lazily through a
   small shim, so the same `.so` can also be loaded by emulator frontends
   without pulling in a private platform library.
+* UBWC-aware on modern Qualcomm gralloc: compressed swapchain allocations are
+  requested from QTI gralloc and the private handle is decoded correctly even
+  though Android 16 no longer writes the legacy `gmsm` magic. This avoids the
+  linear-buffer fallback and its bandwidth cost / distorted output.
 * Only public/LLNDK platform libraries are listed in `DT_NEEDED`:
   `libc`, `libm`, `libdl`, `liblog`, `libz`, `libsync`, `libnativewindow`.
 
@@ -88,6 +92,9 @@ scripts/
   publish.sh         create the GitHub repo, push, optional release asset
 src/compat/
   hw_get_module_shim.c   lazy libhardware resolver for app-namespace loading
+patches/
+  0001-...patch         modern Qualcomm UBWC detection without the gmsm magic
+  0002-...patch         request UBWC-compressed swapchain buffers
 docs/
   DEVICE.md          verified device facts and stock-driver analysis
   BUILD.md           build environment, flags, internals
@@ -104,6 +111,9 @@ recreated by the scripts.
   `-Dallow-broken-lto=true`; treat it as experimental.
 * The driver is built as a release target with `-O3` and `-mcpu=cortex-a78`.
   There is no runtime CPU dispatch: the binary is tuned for this phone.
+* Swapchain buffers are allocated as UBWC-compressed on Qualcomm gralloc (see
+  [patches/README.md](patches/README.md)). This is the main memory-bandwidth
+  win on Adreno and is what the stock driver does.
 * `-Dandroid-strict=false` keeps the full extension set exposed by Mesa instead
   of limiting it to the Android-required allow-list.
 

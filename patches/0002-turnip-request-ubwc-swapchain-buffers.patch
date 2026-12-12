@@ -1,0 +1,70 @@
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 572543e..b4bfb29 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1891,6 +1891,14 @@ tu_physical_device_init(struct tu_physical_device *device,
+ 
+    device->vk.supported_sync_types = device->sync_types;
+ 
++   /* Qualcomm gralloc reads this from AIDL BufferUsage's VENDOR_MASK (bits
++    * 28-31) as "allocate UBWC-compressed". Android 16's Vulkan loader obtains
++    * the swapchain allocation usage from
++    * vkGetPhysicalDeviceImageFormatProperties2(VkAndroidHardwareBufferUsageANDROID),
++    * so this is what makes the loader allocate compressed swapchain images.
++    */
++   device->vk.ahb_vendor_usage_compressed = 0x10000000ull;
++
+    device->queue_families[device->num_queue_families++] =
+       (struct tu_queue_family) {
+          .type = TU_QUEUE_GFX,
+diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
+index 11b8564..0c83ae2 100644
+--- a/src/vulkan/runtime/vk_android.c
++++ b/src/vulkan/runtime/vk_android.c
+@@ -1345,8 +1345,26 @@ vk_android_get_ahb_image_properties(
+ 
+    ahb_usage_props =
+       vk_find_struct(props->pNext, ANDROID_HARDWARE_BUFFER_USAGE_ANDROID);
+-   if (ahb_usage_props)
+-      ahb_usage_props->androidHardwareBufferUsage = ahb_usage;
++   if (ahb_usage_props) {
++      /* Reaching here means the caller chained
++       * VkAndroidHardwareBufferUsageANDROID on the output, i.e. it is asking
++       * what usage to ALLOCATE with - the Android loader sizing up a
++       * swapchain buffer. Import-validation paths never chain it, so they
++       * keep the unmodified requirement and can still accept linear buffers.
++       *
++       * Skipped when CPU access is implied: gralloc cannot hand back a
++       * CPU-mappable compressed buffer. That guard also covers an explicit
++       * VK_IMAGE_COMPRESSION_DISABLED_EXT, which the shared usage calculation
++       * expresses by adding CPU_WRITE_RARELY.
++       */
++      uint64_t usage = ahb_usage;
++
++      if (!(usage & (AHARDWAREBUFFER_USAGE_CPU_READ_MASK |
++                     AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK)))
++         usage |= pdevice->ahb_vendor_usage_compressed;
++
++      ahb_usage_props->androidHardwareBufferUsage = usage;
++   }
+ 
+    return VK_SUCCESS;
+ }
+diff --git a/src/vulkan/runtime/vk_physical_device.h b/src/vulkan/runtime/vk_physical_device.h
+index 383cf01..d141b13 100644
+--- a/src/vulkan/runtime/vk_physical_device.h
++++ b/src/vulkan/runtime/vk_physical_device.h
+@@ -117,6 +117,13 @@ struct vk_physical_device {
+     * expensive for objects that aren't hit.
+     */
+    const struct vk_pipeline_cache_object_ops *const *pipeline_cache_import_ops;
++
++   /** Vendor AHardwareBuffer usage bit requesting a compressed allocation
++    *
++    * Meaningful only to the platform gralloc. Zero if the driver has none, in
++    * which case nothing is added to the usage handed to the Android loader.
++    */
++   uint64_t ahb_vendor_usage_compressed;
+ };
+ 
+ VK_DEFINE_HANDLE_CASTS(vk_physical_device, base, VkPhysicalDevice,

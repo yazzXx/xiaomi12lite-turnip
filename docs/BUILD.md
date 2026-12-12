@@ -11,7 +11,7 @@ Ubuntu 24.04 packages:
 
 ```bash
 sudo apt install clang-18 lld-18 llvm-18 meson ninja-build pkg-config \
-                 glslang-tools spirv-tools python3 curl unzip zip
+                 glslang-tools spirv-tools patchelf python3 curl unzip zip
 ```
 
 `/usr/bin/clang` and `/usr/bin/clang++` must be clang 18. `llvm-ar`,
@@ -59,6 +59,25 @@ The script:
 5. Runs meson, ninja, strips and verifies the HAL.
 6. Writes `artifacts/libvulkan_freedreno.so`, `BUILD_INFO.txt` and
    `SHA256SUMS`.
+
+### Patches
+
+`build.sh` treats `src/mesa` as a managed dependency: it resets the tracked
+tree to the pinned commit with `git reset --hard`, then applies every
+`patches/*.patch` in filename order. A patch that does not apply aborts the
+build instead of silently producing an unpatched driver.
+
+The two shipped patches are documented in
+[../patches/README.md](../patches/README.md):
+
+* `0001` fixes UBWC detection in the fallback gralloc backend on Android 16
+  Qualcomm devices, where the legacy `gmsm` private-handle magic is gone.
+* `0002` asks Qualcomm gralloc for UBWC-compressed swapchain buffers through
+  the `VkAndroidHardwareBufferUsageANDROID` output of
+  `vkGetPhysicalDeviceImageFormatProperties2()`.
+
+Do not edit `src/mesa` by hand: the next build resets it. Add a patch file
+instead.
 
 Mesa options:
 
@@ -119,6 +138,8 @@ Checks:
 * Every `PT_LOAD` is 16 KB aligned.
 * `DT_NEEDED` is inside the public/LLNDK allow-list and contains no
   `libc++_shared.so`.
+* No `RPATH`/`RUNPATH` leaks build-host paths (`patchelf --remove-rpath` is
+  applied after linking because Meson records the `-L` directories).
 * `HMI` (the `hwvulkan_module_t` instance) is exported.
 * No `TEXTREL`.
 * Every strong undefined symbol resolves against the device's

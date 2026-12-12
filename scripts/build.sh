@@ -74,6 +74,23 @@ MESA_COMMIT="$(git -C "$MESA_DIR" rev-parse HEAD)"
 MESA_VERSION="$(cat "$MESA_DIR/VERSION" 2>/dev/null || echo unknown)"
 log "Mesa $MESA_VERSION @ $MESA_COMMIT"
 
+# --------------------------------------------------------------- patches
+# Mesa is a managed dependency. Reset tracked files to the pinned commit and
+# apply the project patches, so builds never inherit a dirty Mesa tree from an
+# earlier experimental patch. Untracked files are left alone.
+PATCH_DIR="$ROOT/patches"
+git -C "$MESA_DIR" reset --hard "$MESA_COMMIT" >/dev/null
+if [ -d "$PATCH_DIR" ]; then
+  shopt -s nullglob
+  for p in "$PATCH_DIR"/*.patch; do
+    log "Menerapkan $(basename "$p")"
+    git -C "$MESA_DIR" apply --check "$p" \
+      || die "Patch tidak bisa diterapkan: $(basename "$p") (Mesa berubah?)"
+    git -C "$MESA_DIR" apply "$p"
+  done
+  shopt -u nullglob
+fi
+
 # --------------------------------------------------------------- toolchain
 log "Menyiapkan wrapper clang + pkg-config"
 mkdir -p "$TOOLBIN" "$PKGCONFIG" "$ART" "$LOGS"
@@ -221,6 +238,10 @@ SO="$(find "$BUILD" -name 'libvulkan_freedreno.so' -type f | head -1)"
 [ -n "$SO" ] || die "libvulkan_freedreno.so tidak ditemukan di hasil build"
 
 cp -f "$SO" "$ART/libvulkan_freedreno.so"
+# Meson records the device lib directory as a build RPATH; it must not ship.
+PATCHELF="$(command -v patchelf || true)"
+[ -n "$PATCHELF" ] || die "patchelf tidak ditemukan (apt install patchelf)"
+"$PATCHELF" --remove-rpath "$ART/libvulkan_freedreno.so"
 STRIP="$(command -v llvm-strip || command -v llvm-strip-18 || command -v strip)"
 "$STRIP" --strip-unneeded "$ART/libvulkan_freedreno.so"
 

@@ -19,6 +19,12 @@ First public build for the Xiaomi 12 Lite (`taoyao`).
 * Static libc++ and an allow-list of public/LLNDK `DT_NEEDED` libraries.
 * Lazy `libhardware` shim so the HAL works in both the Android HAL namespace
   and app namespaces (emulator frontends).
+* Qualcomm UBWC support on modern gralloc: compressed swapchain buffers are
+  requested through `VkAndroidHardwareBufferUsageANDROID`, and the fallback
+  gralloc decodes the `private_handle_t` flags without relying on the removed
+  `gmsm` magic (fixes linear/compressed misdetection and distorted output).
+* Project patches are applied reproducibly by `scripts/build.sh`; see
+  [patches/README.md](patches/README.md).
 * Reproducible scripts for NDK r27c, AOSP header overlays, build, static
   verification and Magisk packaging.
 * Magisk module replacing `/vendor/lib64/hw/vulkan.adreno.so`.
@@ -35,5 +41,10 @@ First public build for the Xiaomi 12 Lite (`taoyao`).
 
 * Not yet validated in a running Android compositor on the target unit.
 * Only the KGSL backend is built (Android); the DRM/msm path is not included.
+* The Android 16 vendor image has no legacy `hw_get_module("gralloc")` HAL, so
+  Turnip's fallback gralloc is used. RGB/RGBA swapchains (including UBWC) work;
+  YUV/`lock_ycbcr` external-buffer import is not available. Native video
+  playback through SurfaceFlinger is unaffected because it does not go through
+  the Vulkan external-memory path.
 * `-Dandroid-strict=false` exposes Mesa's full extension set; some extensions
   may be less tested on Android than the required subset.

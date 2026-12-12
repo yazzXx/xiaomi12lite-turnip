@@ -57,18 +57,25 @@ if llvm-readelf -dW "$SO" | grep -q 'libc++_shared'; then
 fi
 ok "DT_NEEDED: $(llvm-readelf -dW "$SO" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | tr '\n' ' ')"
 
-# 4. HAL entry point -------------------------------------------------------
+# 4. No build-host search paths -------------------------------------------
+if llvm-readelf -dW "$SO" | grep -qE 'RPATH|RUNPATH'; then
+  llvm-readelf -dW "$SO" | grep -E 'RPATH|RUNPATH' >&2
+  fail "RPATH/RUNPATH must be removed (patchelf --remove-rpath)"
+fi
+ok "no RPATH/RUNPATH"
+
+# 5. HAL entry point -------------------------------------------------------
 if llvm-readelf --dyn-syms -W "$SO" | awk '$7!="UND" && $8=="HMI" {found=1} END{exit !found}'; then
   ok "HMI (hwvulkan_module_t) is exported"
 else
   fail "HMI is not exported"
 fi
 
-# 5. Dynamic relocations ---------------------------------------------------
+# 6. Dynamic relocations ---------------------------------------------------
 llvm-readelf -dW "$SO" | grep -q 'TEXTREL' && fail "TEXTREL present"
 ok "no TEXTREL"
 
-# 6. Strong undefined symbols resolve against the platform ------------------
+# 7. Strong undefined symbols resolve against the platform ------------------
 if [ -n "${ANDROID_SYSTEM_LIB64:-}" ] && [ -d "$ANDROID_SYSTEM_LIB64" ]; then
   python3 - "$SO" "$ANDROID_SYSTEM_LIB64" "$NDK_LIB_DIR" <<'PY'
 import os, re, subprocess, sys
