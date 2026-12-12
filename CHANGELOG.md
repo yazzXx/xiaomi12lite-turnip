@@ -6,30 +6,45 @@ All notable changes to this project are documented here. The format is based on
 
 ## [27.0.0-r3] - 2026-12-12
 
-Module metadata and an emulator package. The driver binary is unchanged from
-1.0.3.
+First public r3 build: Mesa-aligned versioning, an adrenotools package for
+emulators, and the video/YUV driver fix. This release supersedes the withdrawn
+1.0.3 build.
 
 ### Added
 
 * `scripts/package-adrenotools.sh` builds an adrenotools driver package
-  (`Android Driver Package`, `meta.json` + `libvulkan_freedreno.so`), so the
-  same build can be used by Winlator and other emulators without Magisk.
+  (`Android Driver Package`: `meta.json` + `libvulkan_freedreno.so`), so the
+  same build works in Winlator and other emulators without Magisk.
   `publish.sh` uploads it next to the Magisk zip.
+* `module.revision` plus `scripts/bump-revision.sh`: every packaged build gets
+  the next revision (`-rN`) and `versionCode = 270000 + N`.
+
+### Fixed
+
+* **`Invalid GrBackendFormat ... AHardwareBuffer_Format==2141391878` abort**
+  when hwui, on its Vulkan pipeline, samples a hardware decoded video frame.
+  `0x7FA30C06` is Qualcomm's private `YCbCr_420_SP_VENUS_UBWC` format, which
+  has no public DRM fourcc, so `vkGetAndroidHardwareBufferPropertiesANDROID()`
+  failed and Skia could not build a backend format.
+  * New `u_gralloc` helper (`u_gralloc_qti.c`) loads Qualcomm's
+    `libgrallocutils.so` at runtime and asks it for the DRM format and plane
+    layout of private YUV buffers; they are reported as compressed `NV12`.
+  * `fdl6_layout_image()` can interpret an explicit plane offset as the start
+    of the compressed pixel data and place the UBWC metadata in front of it.
+  * UBWC compression is no longer requested for YUV/planar formats, so video
+    buffers keep their public format unless the producer makes them private.
+  * Every step fails softly; public formats behave exactly as before.
 
 ### Changed
 
-* Release and module naming now follow the driver: **Turnip Vulkan Driver
-  27.0.0-r3 for Xiaomi 12 Lite** (author **Brunch**), `version=27.0.0-r3`,
-  `versionCode=270003`. The older `v1.0.3` release was replaced by this one;
-  `v1.0.1` stays for history.
-* The `-rN` suffix is a revision counter: `module.revision` holds `N`,
-  `versionCode` is `270000 + N`, and `scripts/bump-revision.sh` increments both
-  for the next packaged build.
-* The `id` stays `xiaomi12lite_turnip`, so this installs as a normal update
-  (no uninstall needed).
-* The description lists the device and the two features that matter (UBWC
-  swapchains via the device-tuned build, native Qualcomm-private YUV import)
-  without repeating the commit hash.
+* `module.prop` is now **Turnip Vulkan Driver 27.0.0-r3 for Xiaomi 12 Lite**
+  (author **Brunch**), `version=27.0.0-r3`, `versionCode=270003`. The `id`
+  stays `xiaomi12lite_turnip`, so this is a normal in-place update.
+* Release tags follow the module version (`v27.0.0-r3`); the older `v1.0.3`
+  release was withdrawn, `v1.0.1` stays for history.
+* The Magisk module no longer ships `post-fs-data.sh` and never overrides
+  `debug.hwui.renderer`; `package.sh` refuses a zip that reintroduces the
+  override.
 
 ## [1.0.3] - 2026-12-12
 
