@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-12
+
+Packaging fix. The driver binary is unchanged from 1.0.0.
+
+### Fixed
+
+* Magisk rejected the 1.0.0 zip with a bare **unzip error**. The archive had no
+  `META-INF/com/google/android/update-binary`, which Magisk reads before it
+  unpacks anything, so the module was never installable. The zip now ships the
+  standard Magisk installer stub (`update-binary` + `updater-script`).
+* `module.prop` `versionCode` is derived from the version string instead of
+  being hard-coded to `1`, so the manager can order upgrades.
+
+### Changed
+
+* `scripts/package.sh` now fails if the module archive is missing the installer
+  entries, instead of producing a zip that only fails on the device.
+
 ## [1.0.0] - 2026-12-12
 
 First public build for the Xiaomi 12 Lite (`taoyao`).

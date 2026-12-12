@@ -61,8 +61,8 @@ installs as `vulkan.adreno.so`.
 JOBS=4 ./scripts/build.sh
 
 # 3. Verify and package as a Magisk module
-./scripts/package.sh 1.0.0
-# -> dist/xiaomi12lite-turnip-v1.0.0-magisk.zip
+./scripts/package.sh 1.0.1
+# -> dist/xiaomi12lite-turnip-v1.0.1-magisk.zip
 ```
 
 The build needs an **aarch64 Linux host** with clang 18, `ld.lld`, meson,
@@ -122,7 +122,7 @@ recreated by the scripts.
 Use the Magisk module (recommended) or replace the vendor file manually:
 
 ```bash
-adb push dist/xiaomi12lite-turnip-v1.0.0-magisk.zip /sdcard/
+adb push dist/xiaomi12lite-turnip-v1.0.1-magisk.zip /sdcard/
 # install from the Magisk app, then reboot
 ```
 

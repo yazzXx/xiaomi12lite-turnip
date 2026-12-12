@@ -154,17 +154,19 @@ libm.so libz.so liblog.so libsync.so libnativewindow.so libdl.so libc.so
 ## Package
 
 ```bash
-./scripts/package.sh 1.0.0
+./scripts/package.sh 1.0.1
 ```
 
 Creates:
 
 ```
-dist/xiaomi12lite-turnip-v1.0.0-magisk.zip
-dist/xiaomi12lite-turnip-v1.0.0-magisk.zip.sha256
+dist/xiaomi12lite-turnip-v1.0.1-magisk.zip
+dist/xiaomi12lite-turnip-v1.0.1-magisk.zip.sha256
 ```
 
-The zip contains `module.prop` and
+The zip contains `module.prop`,
+`META-INF/com/google/android/{update-binary,updater-script}` (the Magisk
+installer stub; without it the manager aborts with `unzip error`) and
 `system/vendor/lib64/hw/vulkan.adreno.so`.
 
 ## Environment variables

@@ -30,11 +30,51 @@ chmod 0644 "$STAGE/system/vendor/lib64/hw/vulkan.adreno.so"
 MESA_COMMIT="$(sed -n 's/^mesa_commit: //p' "$ROOT/artifacts/BUILD_INFO.txt" 2>/dev/null || true)"
 BUILD_DATE="$(sed -n 's/^built_at_utc: //p' "$ROOT/artifacts/BUILD_INFO.txt" 2>/dev/null || true)"
 
+# Magisk reads update-binary out of the zip's META-INF directory before it
+# unpacks anything. A module zip without it is rejected by the manager with a
+# bare "unzip error", which is exactly what happened to the first 1.0.0 build.
+# updater-script only needs the #MAGISK marker.
+mkdir -p "$STAGE/META-INF/com/google/android"
+printf '#MAGISK\n' > "$STAGE/META-INF/com/google/android/updater-script"
+
+cat > "$STAGE/META-INF/com/google/android/update-binary" <<'EOF'
+#!/sbin/sh
+#################
+# Initialization
+#################
+umask 022
+
+ui_print() { echo "$1"; }
+
+require_new_magisk() {
+  ui_print "*******************************"
+  ui_print " Please install Magisk v20.4+! "
+  ui_print "*******************************"
+  exit 1
+}
+
+OUTFD=$2
+ZIPFILE=$3
+
+mount /data 2>/dev/null
+
+[ -f /data/adb/magisk/util_functions.sh ] || require_new_magisk
+. /data/adb/magisk/util_functions.sh
+[ "$MAGISK_VER_CODE" -lt 20400 ] && require_new_magisk
+
+install_module
+exit 0
+EOF
+chmod 0755 "$STAGE/META-INF/com/google/android/update-binary"
+
+# 1.2.3 -> 10203, so the manager can order versions numerically.
+VERSION_CODE="$(printf '%s' "$VERSION" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')"
+
 cat > "$STAGE/module.prop" <<EOF
 id=xiaomi12lite_turnip
 name=Turnip for Xiaomi 12 Lite (Adreno 642L)
 version=v$VERSION
-versionCode=1
+versionCode=$VERSION_CODE
 author=xiaomi12lite-turnip
 description=Mesa Turnip (freedreno/KGSL) for taoyao, Android arm64. Mesa ${MESA_COMMIT:-unknown}, built ${BUILD_DATE:-unknown}.
 EOF
@@ -52,6 +92,14 @@ EOF
 
 log "Creating $ZIP"
 ( cd "$STAGE" && zip -q -r -9 "$ZIP" . )
+
+# Refuse to ship a zip Magisk cannot open. A missing installer stub is the
+# difference between "install failed / unzip error" and a working module.
+unzip -l "$ZIP" | grep -q 'META-INF/com/google/android/update-binary' \
+  || die "module zip is missing META-INF/com/google/android/update-binary"
+unzip -l "$ZIP" | grep -q 'META-INF/com/google/android/updater-script' \
+  || die "module zip is missing META-INF/com/google/android/updater-script"
+
 ( cd "$DIST" && sha256sum "$(basename "$ZIP")" > "$(basename "$ZIP").sha256" )
 
 ls -lh "$ZIP" "$ZIP.sha256"
