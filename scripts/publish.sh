@@ -21,7 +21,8 @@ REPO="${GITHUB_REPO:-xiaomi12lite-turnip}"
 VERSION="${VERSION:-1.0.0}"
 API="${GITHUB_API_URL:-https://api.github.com}"
 UPLOAD="${GITHUB_UPLOAD_URL:-https://uploads.github.com}"
-ZIP="$ROOT/dist/xiaomi12lite-turnip-v$VERSION-magisk.zip"
+DIST="$ROOT/dist"
+ZIP="$DIST/xiaomi12lite-turnip-v$VERSION-magisk.zip"
 
 log()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*"; }
@@ -138,8 +139,13 @@ PY
   if [ "$code" = "201" ]; then
     release_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$tmp")"
   else
-    warn "Release creation returned HTTP $code (tag may already exist); skipping asset upload"
-    cat "$tmp" >&2
+    # The tag usually already exists when re-running after a failure; attach the
+    # assets to that release instead of giving up.
+    warn "Release creation returned HTTP $code; looking for an existing v$VERSION release"
+    release_id="$(curl -fsSL "${auth[@]}" \
+      "$API/repos/$OWNER/$REPO/releases/tags/v$VERSION" 2>/dev/null \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
+    [ -n "$release_id" ] || cat "$tmp" >&2
   fi
   rm -f "$tmp"
 
