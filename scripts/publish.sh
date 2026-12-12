@@ -73,9 +73,21 @@ fi
 
 git add -A
 if ! git diff --cached --quiet; then
-  git -c user.name="xiaomi12lite-turnip" \
-      -c user.email="xiaomi12lite-turnip@users.noreply.github.com" \
-      commit -q -m "Turnip v$VERSION for Xiaomi 12 Lite"
+  # GitHub links commits by email. If the repository has no identity yet, use
+  # the authenticated account's noreply address, which works even when the
+  # account keeps its real email private and still attributes the commit.
+  if [ -z "$(git config user.email || true)" ]; then
+    log "Configuring commit identity for $OWNER"
+    uid="$(curl -fsSL "${auth[@]}" "$API/user" \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')" \
+      || die "cannot read /user"
+    git config user.name "$OWNER"
+    git config user.email "${uid}+${OWNER}@users.noreply.github.com"
+  fi
+  commit_name="$(git config user.name)"
+  commit_email="$(git config user.email)"
+  log "Committing as $commit_name <$commit_email>"
+  git commit -q -m "Turnip v$VERSION for Xiaomi 12 Lite"
   log "Committed working tree"
 else
   log "Nothing to commit"
@@ -89,8 +101,13 @@ else
 fi
 
 basic="$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+push_args=(-u origin main)
+if [ "${FORCE_PUSH:-0}" = "1" ]; then
+  warn "Force-pushing main (history rewrite)"
+  push_args=(--force-with-lease -u origin main)
+fi
 log "Pushing main"
-git -c http.extraHeader="AUTHORIZATION: basic $basic" push -u origin main
+git -c http.extraHeader="AUTHORIZATION: basic $basic" push "${push_args[@]}"
 
 # -------------------------------------------------------------------- release
 if [ "${PUBLISH_RELEASE:-1}" = "1" ] && [ -f "$ZIP" ] && [ -f "$ZIP.sha256" ]; then
