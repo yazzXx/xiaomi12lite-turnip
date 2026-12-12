@@ -1,0 +1,127 @@
+# xiaomi12lite-turnip
+
+Mesa **Turnip** (freedreno Vulkan) built for the **Xiaomi 12 Lite** (`taoyao`,
+Snapdragon 778G / Adreno 642L), targeting **Android arm64 with KGSL**.
+
+The output is a drop-in replacement for the stock vendor HAL:
+
+```
+/vendor/lib64/hw/vulkan.adreno.so
+```
+
+Built from Mesa `main` (`27.0.0-devel`) with `-O3 -mcpu=cortex-a78`, thin
+`libc++`, 16 KB page alignment and no dependency on `libc++_shared.so`.
+
+> **Status:** the build is scripted (Mesa and NDK inputs pinned) and verified
+> statically (ELF ABI, HAL entry point, DT_NEEDED, undefined-symbol resolution,
+> 16 KB alignment). It has not yet been validated inside a running Android
+> compositor on this exact unit. Keep the stock driver accessible so you can
+> roll back (see [docs/INSTALL.md](docs/INSTALL.md)).
+
+## Device
+
+| | |
+|---|---|
+| Model | Xiaomi 12 Lite (`taoyao` / `taoyaogl`) |
+| SoC | Qualcomm Snapdragon 778G (SM7325) |
+| CPU | 4× Cortex-A78 @ 2.4 GHz + 4× Cortex-A55 @ 1.8 GHz |
+| GPU | Adreno 642L (a642l), 315 / 450 / 550 MHz |
+| OS | Android 16 (SDK 36), kernel 5.4 |
+| KMD | KGSL (`/dev/kgsl-3d0`), also exposes msm DRM render node |
+
+The vendor HAL is selected through `ro.hardware.vulkan=adreno`, so the module
+installs as `vulkan.adreno.so`.
+
+## Features
+
+* Mesa Turnip Vulkan driver, freedreno + KGSL backend.
+* Built for `aarch64-linux-android30`, runs on Android 10+.
+* Tuned for the A78/A55 cluster (`-mcpu=cortex-a78`), `-O3`, `-fno-plt`,
+  `-fno-semantic-interposition`, `-fomit-frame-pointer`.
+* Static libc++ (`libc++_shared.so` is **not** required).
+* 16 KB page-size compatible (`-Wl,-z,max-page-size=16384`).
+* Android WSI + gralloc support. `libhardware` is resolved lazily through a
+  small shim, so the same `.so` can also be loaded by emulator frontends
+  without pulling in a private platform library.
+* Only public/LLNDK platform libraries are listed in `DT_NEEDED`:
+  `libc`, `libm`, `libdl`, `liblog`, `libz`, `libsync`, `libnativewindow`.
+
+## Quick start
+
+```bash
+# 1. Toolchain + AOSP headers (NDK r27c is ~634 MB)
+./scripts/fetch-ndk.sh
+./scripts/fetch-headers.sh
+
+# 2. Build (5 GB RAM device: keep -j4)
+JOBS=4 ./scripts/build.sh
+
+# 3. Verify and package as a Magisk module
+./scripts/package.sh 1.0.0
+# -> dist/xiaomi12lite-turnip-v1.0.0-magisk.zip
+```
+
+The build needs an **aarch64 Linux host** with clang 18, `ld.lld`, meson,
+ninja, `glslang-tools`, `spirv-tools` and `pkg-config`. The official NDK only
+ships x86_64 host binaries, so the build uses the host clang with the NDK
+sysroot/libc++/resource directory instead of executing NDK tools. See
+[docs/BUILD.md](docs/BUILD.md) for details and troubleshooting.
+
+To publish the source and the packaged module to GitHub:
+
+```bash
+GITHUB_TOKEN=ghp_xxx ./scripts/publish.sh
+```
+
+The token is read from the environment only; it is not written to
+`.git/config` or to disk.
+
+## Repository layout
+
+```
+scripts/
+  fetch-ndk.sh       download + verify NDK r27c
+  fetch-headers.sh   fetch the AOSP headers missing from the NDK
+  build.sh           cross-file generation, meson setup, ninja, artifacts
+  verify.sh          ELF/ABI/dependency/alignment checks
+  package.sh         Magisk module + sha256
+  publish.sh         create the GitHub repo, push, optional release asset
+src/compat/
+  hw_get_module_shim.c   lazy libhardware resolver for app-namespace loading
+docs/
+  DEVICE.md          verified device facts and stock-driver analysis
+  BUILD.md           build environment, flags, internals
+  INSTALL.md         Magisk/manual install, rollback, verification
+```
+
+Mesa itself, the NDK and the fetched AOSP headers are ignored by git and
+recreated by the scripts.
+
+## Performance notes
+
+* **LTO is disabled by default.** Mesa upstream refuses LTO because it is known
+  to miscompile drivers. `ALLOW_LTO=1` enables thin LTO with
+  `-Dallow-broken-lto=true`; treat it as experimental.
+* The driver is built as a release target with `-O3` and `-mcpu=cortex-a78`.
+  There is no runtime CPU dispatch: the binary is tuned for this phone.
+* `-Dandroid-strict=false` keeps the full extension set exposed by Mesa instead
+  of limiting it to the Android-required allow-list.
+
+## Install
+
+Use the Magisk module (recommended) or replace the vendor file manually:
+
+```bash
+adb push dist/xiaomi12lite-turnip-v1.0.0-magisk.zip /sdcard/
+# install from the Magisk app, then reboot
+```
+
+Manual installation and rollback instructions are in
+[docs/INSTALL.md](docs/INSTALL.md).
+
+## License
+
+The build scripts and documentation in this repository are MIT licensed (see
+[LICENSE](LICENSE)). Mesa is also MIT licensed; the generated driver contains
+Mesa code, LLVM libc++/compiler-rt and Android headers. See [NOTICE](NOTICE)
+and [LICENSES/](LICENSES/) for the full attribution.

@@ -1,0 +1,28 @@
+# Notices
+
+The original build scripts and documentation in this repository are licensed
+under the MIT license; see [LICENSE](LICENSE).
+
+Prebuilt binaries produced by these scripts contain or link against:
+
+* **Mesa 3-D graphics library** (Turnip / freedreno)
+  MIT license, Copyright © Mesa contributors.
+  <https://www.mesa3d.org/>
+  The MIT text is the same as [LICENSE](LICENSE); individual Mesa source files
+  may carry their own SPDX license identifiers.
+
+* **LLVM libc++ and compiler-rt** (statically linked into the driver)
+  Apache License 2.0 with LLVM Exceptions, Copyright © LLVM contributors.
+  See [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt) and
+  [LICENSES/LLVM-exception.txt](LICENSES/LLVM-exception.txt).
+
+* **Android NDK r27c sysroot** (headers, libc++ and compiler-rt)
+  Apache License 2.0 and other licenses; Copyright © The Android Open Source
+  Project. The full NDK notice is shipped inside the NDK archive as `NOTICE`.
+
+* **AOSP platform headers** fetched by `scripts/fetch-headers.sh`
+  Apache License 2.0, Copyright © The Android Open Source Project.
+  See [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt).
+
+Android, Adreno, Qualcomm, Snapdragon and Xiaomi are trademarks of their
+respective owners. This project is not affiliated with or endorsed by them.
