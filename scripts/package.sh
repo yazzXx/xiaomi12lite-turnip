@@ -87,6 +87,10 @@ Replaces /vendor/lib64/hw/vulkan.adreno.so with Mesa Turnip.
 Reboot after installing the module. Remove the module (or disable it in the
 Magisk app) and reboot to restore the stock Qualcomm driver.
 
+The module does not change the system renderer. hwui keeps using whichever
+pipeline the ROM selected, and Turnip imports the private YUV buffers that the
+video decoder and camera produce.
+
 Build: $MESA_COMMIT on $BUILD_DATE
 EOF
 
@@ -99,6 +103,11 @@ unzip -l "$ZIP" | grep -q 'META-INF/com/google/android/update-binary' \
   || die "module zip is missing META-INF/com/google/android/update-binary"
 unzip -l "$ZIP" | grep -q 'META-INF/com/google/android/updater-script' \
   || die "module zip is missing META-INF/com/google/android/updater-script"
+# Version 1.0.3 fixes the private YUV import in the driver, so the module must
+# not smuggle a renderer override in any more.
+if unzip -l "$ZIP" | grep -q 'post-fs-data.sh'; then
+  die "module zip must not contain post-fs-data.sh (renderer override)"
+fi
 
 ( cd "$DIST" && sha256sum "$(basename "$ZIP")" > "$(basename "$ZIP").sha256" )
 

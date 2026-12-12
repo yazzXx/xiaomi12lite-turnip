@@ -1,0 +1,260 @@
+diff --git a/src/freedreno/fdl/fd6_layout.c b/src/freedreno/fdl/fd6_layout.c
+index 19c38a2..b0e6187 100644
+--- a/src/freedreno/fdl/fd6_layout.c
++++ b/src/freedreno/fdl/fd6_layout.c
+@@ -384,11 +384,29 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+     */
+    if (layout->ubwc) {
+       assert(!(params->depth0 > 1 && params->mip_levels > 1));
+-      for (uint32_t level = 0; level < params->mip_levels; level++) {
+-         layout->slices[level].offset +=
+-            layout->ubwc_layer_size * params->array_size * params->depth0;
++      uint32_t ubwc_size =
++         layout->ubwc_layer_size * params->array_size * params->depth0;
++
++      if (explicit_layout && params->explicit_offset_is_data) {
++         /* Android gralloc reports the offset of the compressed pixel data.
++          * The UBWC metadata for that plane immediately precedes it, so keep
++          * the data slice at the requested offset and move the metadata in
++          * front of it.  layout->size already contains the data size, only the
++          * explicit offset itself still has to be accounted for (done below).
++          */
++         if (params->mip_levels != 1 || params->array_size != 1 ||
++             params->depth0 != 1 ||
++             layout->slices[0].offset < ubwc_size)
++            return false;
++
++         for (uint32_t level = 0; level < params->mip_levels; level++)
++            layout->ubwc_slices[level].offset -= ubwc_size;
++      } else {
++         for (uint32_t level = 0; level < params->mip_levels; level++) {
++            layout->slices[level].offset += ubwc_size;
++         }
++         layout->size += ubwc_size;
+       }
+-      layout->size += layout->ubwc_layer_size * params->array_size * params->depth0;
+    }
+ 
+    /* include explicit offset in size */
+diff --git a/src/freedreno/fdl/freedreno_layout.h b/src/freedreno/fdl/freedreno_layout.h
+index 7cf7ea4..836d907 100644
+--- a/src/freedreno/fdl/freedreno_layout.h
++++ b/src/freedreno/fdl/freedreno_layout.h
+@@ -112,6 +112,13 @@ struct fdl_image_params {
+ 
+    bool force_disable_linear_fallback;
+ 
++   /**
++    * When an explicit plane layout is provided, interpret its offset as the
++    * start of the compressed pixel data (Android gralloc semantics) instead
++    * of the start of the UBWC metadata that precedes it.
++    */
++   bool explicit_offset_is_data;
++
+    uint32_t plane;
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index ac092eb..1432fbb 100644
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -823,6 +823,13 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+          .sparse = image->vk.create_flags &
+             VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT,
+          .force_disable_linear_fallback = force_disable_linear_fallback,
++         /* Android gralloc reports the offset of the compressed pixel data,
++          * with the UBWC metadata right before it.
++          */
++         .explicit_offset_is_data =
++            plane_layouts != NULL &&
++            modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED &&
++            vk_format_get_plane_count(image->vk.format) > 1,
+          .plane = i,
+       };
+ 
+diff --git a/src/util/u_gralloc/meson.build b/src/util/u_gralloc/meson.build
+index 991e02f..aadd792 100644
+--- a/src/util/u_gralloc/meson.build
++++ b/src/util/u_gralloc/meson.build
+@@ -15,6 +15,7 @@ files_u_gralloc = files(
+   'u_gralloc_cros_api.c',
+   'u_gralloc_libdrm.c',
+   'u_gralloc_qcom.c',
++  'u_gralloc_qti.c',
+ )
+ 
+ if dep_android_ui.found()
+diff --git a/src/util/u_gralloc/u_gralloc_fallback.c b/src/util/u_gralloc/u_gralloc_fallback.c
+index c459f60..47f9a92 100644
+--- a/src/util/u_gralloc/u_gralloc_fallback.c
++++ b/src/util/u_gralloc/u_gralloc_fallback.c
+@@ -109,6 +109,13 @@ fallback_gralloc_get_buffer_info(struct u_gralloc *gralloc,
+    if (hnd->handle->numFds == 0)
+       return -EINVAL;
+ 
++   /* Qualcomm allocates some YUV buffers (video decode, camera) with private
++    * HAL formats that have no DRM fourcc.  The generic path below cannot
++    * describe them, so let the QTI helper try first.
++    */
++   if (u_gralloc_qti_get_buffer_info(hnd, out) == 0)
++      return 0;
++
+    if (is_hal_format_yuv(hnd->hal_format)) {
+       int ret = fallback_gralloc_get_yuv_info(gralloc, hnd, out);
+       /*
+diff --git a/src/util/u_gralloc/u_gralloc_internal.h b/src/util/u_gralloc/u_gralloc_internal.h
+index 8097560..1b5f6e9 100644
+--- a/src/util/u_gralloc/u_gralloc_internal.h
++++ b/src/util/u_gralloc/u_gralloc_internal.h
+@@ -49,6 +49,10 @@ int bufferinfo_from_ycbcr(const struct android_ycbcr *ycbcr,
+                           struct u_gralloc_buffer_handle *hnd,
+                           struct u_gralloc_buffer_basic_info *out);
+ 
++/* Qualcomm private YUV formats, see u_gralloc_qti.c */
++int u_gralloc_qti_get_buffer_info(struct u_gralloc_buffer_handle *hnd,
++                                  struct u_gralloc_buffer_basic_info *out);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/util/u_gralloc/u_gralloc_qti.c b/src/util/u_gralloc/u_gralloc_qti.c
+new file mode 100644
+index 0000000..b46b41a
+--- /dev/null
++++ b/src/util/u_gralloc/u_gralloc_qti.c
+@@ -0,0 +1,135 @@
++/*
++ * Mesa 3-D graphics library
++ * SPDX-License-Identifier: MIT
++ */
++
++/*
++ * Support for Qualcomm's private YUV HAL pixel formats.
++ *
++ * Qualcomm gralloc allocates some YUV buffers with private HAL pixel formats
++ * (for example 0x7fa30c06 == HAL_PIXEL_FORMAT_YCbCr_420_SP_VENUS_UBWC) that
++ * have no DRM fourcc and are unknown to the generic fallback backend.  Without
++ * this shim every attempt to use such an AHardwareBuffer as a Vulkan external
++ * format fails, which makes hwui abort with "Invalid GrBackendFormat" as soon
++ * as it samples a hardware decoded video frame.
++ *
++ * The buffers themselves are perfectly usable: libgrallocutils.so, the helper
++ * library that Qualcomm's gralloc HAL uses to implement gralloc4
++ * getFormatLayout()/getPlaneLayouts(), knows how to describe them.  Resolve it
++ * lazily (never at link time, it is a vendor library) and ask it for the DRM
++ * format and plane layout.  Any failure leaves the generic backend in charge,
++ * so this can only ever add support.
++ */
++
++#include "u_gralloc_internal.h"
++
++#include <dlfcn.h>
++#include <errno.h>
++#include <stdint.h>
++
++#include "drm-uapi/drm_fourcc.h"
++#include "util/log.h"
++#include "util/simple_mtx.h"
++
++/* See Qualcomm's gralloc_priv.h.  The private formats live in a small range
++ * starting at 0x7fa30c00.
++ */
++#define HAL_PIXEL_FORMAT_YCbCr_420_SP_VENUS_UBWC 0x7fa30c06
++
++typedef void (*qti_get_drm_format_fn)(uint32_t format, uint32_t flags,
++                                      uint32_t *drm_fourcc,
++                                      uint64_t *drm_modifier);
++typedef int (*qti_get_buffer_layout_fn)(void *handle, uint32_t stride[4],
++                                        uint32_t offset[4],
++                                        uint32_t *num_planes);
++
++static simple_mtx_t qti_mutex = SIMPLE_MTX_INITIALIZER;
++static bool qti_init_done;
++static qti_get_drm_format_fn qti_get_drm_format;
++static qti_get_buffer_layout_fn qti_get_buffer_layout;
++
++static void
++qti_init(void)
++{
++   simple_mtx_lock(&qti_mutex);
++   if (qti_init_done)
++      goto out;
++
++   qti_init_done = true;
++
++   void *lib = dlopen("libgrallocutils.so", RTLD_NOW | RTLD_LOCAL);
++   if (!lib) {
++      mesa_logi("QTI gralloc helpers unavailable: %s", dlerror());
++      goto out;
++   }
++
++   /* Symbols are looked up by their mangled name so that no C++ vendor header
++    * (or the private_handle_t layout) is needed at build time.
++    */
++   qti_get_drm_format =
++      (qti_get_drm_format_fn)dlsym(lib, "_ZN7gralloc12GetDRMFormatEjjPjPm");
++   qti_get_buffer_layout = (qti_get_buffer_layout_fn)dlsym(
++      lib, "_ZN7gralloc15GetBufferLayoutEP16private_handle_tPjS2_S2_");
++
++   if (!qti_get_drm_format || !qti_get_buffer_layout) {
++      mesa_logw("QTI gralloc helpers are missing expected symbols");
++      qti_get_drm_format = NULL;
++      qti_get_buffer_layout = NULL;
++      dlclose(lib);
++   }
++
++out:
++   simple_mtx_unlock(&qti_mutex);
++}
++
++int
++u_gralloc_qti_get_buffer_info(struct u_gralloc_buffer_handle *hnd,
++                              struct u_gralloc_buffer_basic_info *out)
++{
++   if (hnd->hal_format != HAL_PIXEL_FORMAT_YCbCr_420_SP_VENUS_UBWC)
++      return -ENOENT;
++
++   if (!hnd->handle || hnd->handle->numFds < 1)
++      return -ENOENT;
++
++   qti_init();
++   if (!qti_get_drm_format || !qti_get_buffer_layout)
++      return -ENOSYS;
++
++   uint32_t drm_fourcc = 0;
++   uint64_t drm_modifier = DRM_FORMAT_MOD_INVALID;
++
++   /* The format already selects the compressed variant, do not depend on the
++    * private flag word (some gralloc versions do not set it on imported
++    * handles).
++    */
++   qti_get_drm_format(hnd->hal_format, 0, &drm_fourcc, &drm_modifier);
++
++   if (drm_fourcc != DRM_FORMAT_NV12)
++      return -ENOENT;
++
++   uint32_t strides[4] = {0}, offsets[4] = {0}, num_planes = 0;
++   if (qti_get_buffer_layout((void *)hnd->handle, strides, offsets, &num_planes) != 0)
++      return -ENOENT;
++
++   if (num_planes != 2 || strides[0] == 0 || strides[1] == 0)
++      return -ENOENT;
++
++   out->drm_fourcc = drm_fourcc;
++   out->modifier = DRM_FORMAT_MOD_QCOM_COMPRESSED;
++   out->num_planes = 2;
++
++   for (unsigned i = 0; i < 2; i++) {
++      /* The offsets reported by gralloc point at the pixel data, the driver
++       * places the UBWC metadata just before it.
++       */
++      if (offsets[i] == 0)
++         return -ENOENT;
++
++      out->fds[i] = hnd->handle->data[0];
++      out->offsets[i] = offsets[i];
++      out->strides[i] = strides[i];
++   }
++
++   return 0;
++}

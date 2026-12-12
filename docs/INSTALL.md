@@ -5,7 +5,7 @@ keeps the stock file intact and makes rollback a single reboot.
 
 ## Option A — Magisk module (recommended)
 
-1. Build or download `xiaomi12lite-turnip-v1.0.1-magisk.zip` from the
+1. Build or download `xiaomi12lite-turnip-v1.0.3-magisk.zip` from the
    [releases page](https://github.com/yazzXx/xiaomi12lite-turnip/releases).
 2. Open the Magisk app → **Modules** → **Install from storage**.
 3. Select the zip, let Magisk install it, then **reboot**.
@@ -109,13 +109,45 @@ adb shell dmesg | grep -i kgsl | tail -20
 **The Magisk app says `unzip error` when installing the module**
 The archive is not a valid Magisk module. Release **1.0.0** of this project had
 no `META-INF/com/google/android/update-binary`, so Magisk refused it before
-unpacking; this was fixed in **1.0.1**. Download the 1.0.1 zip from the
+unpacking; this was fixed in **1.0.1**. Download the latest zip from the
 [releases page](https://github.com/yazzXx/xiaomi12lite-turnip/releases) and do
 not rename or re-zip it. Check an archive locally with:
 
 ```bash
-unzip -l xiaomi12lite-turnip-v1.0.1-magisk.zip | grep META-INF/com/google/android
+unzip -l xiaomi12lite-turnip-v1.0.3-magisk.zip | grep META-INF/com/google/android
 ```
+
+**Social/video apps abort with `Invalid GrBackendFormat`, `AHardwareBuffer_Format==2141391878`**
+`0x7FA30C06` is Qualcomm's private `YCbCr_420_SP_VENUS_UBWC` video format.
+The video decoder hands such buffers to the GPU, and hwui's Vulkan pipeline asks
+Skia for a backend format. Releases before **1.0.3** could not describe that
+format (Turnip has no vendor gralloc backend on this device), so Skia got none
+and aborted the app process.
+
+Release **1.0.3** fixes this in the driver itself. It imports the buffer by
+asking Qualcomm's own `libgrallocutils.so` for the DRM format and plane layout
+and treats it as compressed `NV12`. No renderer override is involved: hwui
+keeps using Vulkan, and all apps keep the ROM's selected pipeline.
+
+If you still see this abort on 1.0.3 or newer, the ROM is probably using a
+different private format. Collect the full `logcat` and the graphics buffer
+listing, then open an issue:
+
+```bash
+adb logcat -d > logcat.txt
+adb shell dumpsys SurfaceFlinger > surfaceflinger.txt
+```
+
+As a temporary fallback you can force hwui onto OpenGL without changing the
+module. The property is not persistent, so a reboot restores the default:
+
+```bash
+adb shell setprop debug.hwui.renderer skiagl
+adb shell am force-stop com.ss.android.ugc.trill
+```
+
+A new app process reads the property; already-running processes keep the
+pipeline they started with.
 
 **App crashes or reports `VK_ERROR_INITIALIZATION_FAILED`**
 Collect `logcat` around the crash. The most common causes are a wrong SELinux

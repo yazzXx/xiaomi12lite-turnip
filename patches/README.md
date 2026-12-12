@@ -61,6 +61,12 @@ gralloc cannot return a CPU-mappable compressed buffer. That guard covers
 `VK_IMAGE_COMPRESSION_DISABLED_EXT`, which Mesa expresses by adding
 `CPU_WRITE_RARELY`.
 
+It is **only** added for RGB color formats. Requesting compression on a YUV
+format makes QTI gralloc substitute a vendor-private pixel format (for example
+`0x7FA30C06`, `YCbCr_420_SP_VENUS_UBWC`). We must not request it ourselves, no
+matter the renderer; when a producer (video decoder, camera) hands such a
+buffer to the GPU anyway, `0003` makes Turnip able to import it.
+
 The value is stored in `vk_physical_device::ahb_vendor_usage_compressed`, set
 by Turnip, so the shared Vulkan runtime stays driver-agnostic. Other Mesa
 drivers leave it zero.
@@ -68,3 +74,46 @@ drivers leave it zero.
 The patch is derived from the device-confirmed work in
 `WinNative-Emu/Drivers` (`patches/add_ubwc_swapchain_usage.py`), adapted to the
 pinned Mesa revision.
+
+## `0003-u_gralloc-support-qualcomm-private-yuv-formats.patch`
+
+Hardware video decoding (and the camera) on this device produces
+`AHardwareBuffer`s with Qualcomm-private HAL pixel formats such as
+`0x7FA30C06` (`HAL_PIXEL_FORMAT_YCbCr_420_SP_VENUS_UBWC`). Those formats have
+no DRM fourcc, so Mesa's fallback gralloc backend could not describe them:
+`u_gralloc_get_buffer_basic_info()` failed, and
+`vkGetAndroidHardwareBufferPropertiesANDROID()` returned
+`VK_ERROR_INVALID_EXTERNAL_HANDLE`. hwui then aborted with:
+
+```
+Invalid GrBackendFormat. GrBackendApi==1, AHardwareBuffer_Format==2141391878
+```
+
+(`2141391878 == 0x7FA30C06`.)
+
+The patch adds a small runtime shim (`u_gralloc_qti.c`) that `dlopen()`s
+`libgrallocutils.so` - the helper library Qualcomm's own gralloc HAL uses to
+implement gralloc4 `getFormatLayout()`/`getPlaneLayouts()` - and calls two of
+its exported functions:
+
+* `gralloc::GetDRMFormat()` to confirm the buffer is `DRM_FORMAT_NV12`;
+* `gralloc::GetBufferLayout()` to obtain the two data plane offsets and
+  strides.
+
+No vendor headers or `private_handle_t` layout are baked in, and every step
+fails softly: if the library, the symbols, the format or the layout are not
+what we expect, the generic backend runs exactly as before.
+
+The returned modifier is `DRM_FORMAT_MOD_QCOM_COMPRESSED`. gralloc reports the
+offset of the *compressed pixel data*, while `fdl6_layout_image()` used to
+assume the offset pointed at the UBWC metadata that precedes it. The second
+part of the patch adds `fdl_image_params::explicit_offset_is_data` (set by
+`tu_image` for compressed multi-plane imports) so the metadata is placed in
+front of the data instead of shifting the data. This keeps the data plane at
+the address gralloc promised and is robust even if the driver's UBWC metadata
+size ever differs from the vendor's.
+
+Together with the RGB-only guard from `0002`, this means Turnip never *asks*
+for a compressed YUV buffer, but can still sample one that was produced by the
+vendor stack. hwui can therefore stay on its Vulkan pipeline; no
+`debug.hwui.renderer` override is needed.

@@ -18,10 +18,10 @@ index 572543e..b4bfb29 100644
        (struct tu_queue_family) {
           .type = TU_QUEUE_GFX,
 diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
-index 11b8564..0c83ae2 100644
+index 11b8564..8993ebd 100644
 --- a/src/vulkan/runtime/vk_android.c
 +++ b/src/vulkan/runtime/vk_android.c
-@@ -1345,8 +1345,26 @@ vk_android_get_ahb_image_properties(
+@@ -1345,8 +1345,42 @@ vk_android_get_ahb_image_properties(
  
     ahb_usage_props =
        vk_find_struct(props->pNext, ANDROID_HARDWARE_BUFFER_USAGE_ANDROID);
@@ -41,7 +41,23 @@ index 11b8564..0c83ae2 100644
 +       */
 +      uint64_t usage = ahb_usage;
 +
-+      if (!(usage & (AHARDWAREBUFFER_USAGE_CPU_READ_MASK |
++      /* Only RGB color formats: asking gralloc to compress a YUV/planar
++       * buffer makes QTI gralloc hand back a vendor-private pixel format
++       * (0x7FA30C06 = YCbCr_420_SP_VENUS_UBWC and friends). Those formats are
++       * opaque to every consumer that is not the vendor mapper, so a YUV
++       * buffer allocated this way can no longer be sampled by hwui/Skia or by
++       * another graphics API, which aborts the process.
++       *
++       * Turnip also has no vendor gralloc backend on this class of device, so
++       * it could not import such a buffer anyway. Keep the compression request
++       * for the RGB swapchain case it was written for.
++       */
++      bool ubwc_eligible =
++         vk_format_is_color(info->format) &&
++         vk_format_get_ycbcr_info(info->format) == NULL;
++
++      if (ubwc_eligible &&
++          !(usage & (AHARDWAREBUFFER_USAGE_CPU_READ_MASK |
 +                     AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK)))
 +         usage |= pdevice->ahb_vendor_usage_compressed;
 +

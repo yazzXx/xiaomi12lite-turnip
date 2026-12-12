@@ -4,6 +4,57 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.3] - 2026-12-12
+
+Fixes the video / social app abort in the driver instead of hiding it behind a
+renderer override. **The module no longer sets `debug.hwui.renderer`.**
+
+### Fixed
+
+* **`Invalid GrBackendFormat ... AHardwareBuffer_Format==2141391878` abort**
+  when hwui (on its Vulkan pipeline) samples a hardware decoded video frame.
+  `0x7FA30C06` is Qualcomm's private `YCbCr_420_SP_VENUS_UBWC` format, which
+  has no public DRM fourcc, so `vkGetAndroidHardwareBufferPropertiesANDROID()`
+  failed and Skia could not build a backend format.
+  * New `u_gralloc` backend helper (`u_gralloc_qti.c`) loads Qualcomm's
+    `libgrallocutils.so` at runtime and asks it for the DRM format and plane
+    layout of private YUV buffers. It reports them as compressed `NV12`
+    (`DRM_FORMAT_MOD_QCOM_COMPRESSED`), which Turnip can already sample.
+  * `fdl6_layout_image()` can now interpret an explicit plane offset as the
+    start of the compressed pixel data (gralloc semantics) and place the UBWC
+    metadata in front of it, instead of shifting the data.
+  * Every step fails softly: unknown formats, a missing library or unexpected
+    layouts leave the previous behaviour untouched.
+
+### Changed
+
+* `post-fs-data.sh` was removed from the module; the installer now fails if a
+  renderer override ever comes back.
+
+## [1.0.2] - 2026-12-12
+
+Video / social app stability fix.
+
+### Fixed
+
+* **`Invalid GrBackendFormat ... AHardwareBuffer_Format==2141391878` abort**
+  when opening apps that hand a video layer to hwui. `2141391878`
+  (`0x7FA30C06`) is Qualcomm's private `YCbCr_420_SP_VENUS_UBWC` format. Turnip
+  has no vendor gralloc backend on this device, so it cannot resolve that
+  format; hwui's Vulkan pipeline then fails to build a Skia backend format and
+  aborts the process.
+  * UBWC compression is no longer requested for YUV/planar formats, so video
+    buffers are not turned into vendor-private formats in the first place.
+  * The Magisk module now sets `debug.hwui.renderer=skiagl`, so the system
+    renderer uses the GL pipeline (which wraps these buffers through EGL)
+    instead of aborting. Games and apps that request Vulkan still use Turnip.
+    Opt out by creating `/data/adb/xiaomi12lite_turnip/allow_vulkan_hwui`.
+
+### Changed
+
+* `scripts/package.sh` ships and verifies `post-fs-data.sh` as part of the
+  module.
+
 ## [1.0.1] - 2026-12-12
 
 Packaging fix. The driver binary is unchanged from 1.0.0.

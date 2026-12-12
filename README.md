@@ -61,8 +61,8 @@ installs as `vulkan.adreno.so`.
 JOBS=4 ./scripts/build.sh
 
 # 3. Verify and package as a Magisk module
-./scripts/package.sh 1.0.1
-# -> dist/xiaomi12lite-turnip-v1.0.1-magisk.zip
+./scripts/package.sh 1.0.3
+# -> dist/xiaomi12lite-turnip-v1.0.3-magisk.zip
 ```
 
 The build needs an **aarch64 Linux host** with clang 18, `ld.lld`, meson,
@@ -122,9 +122,17 @@ recreated by the scripts.
 Use the Magisk module (recommended) or replace the vendor file manually:
 
 ```bash
-adb push dist/xiaomi12lite-turnip-v1.0.1-magisk.zip /sdcard/
+adb push dist/xiaomi12lite-turnip-v1.0.3-magisk.zip /sdcard/
 # install from the Magisk app, then reboot
 ```
+
+The module does not touch the system renderer. hwui keeps whichever pipeline
+the ROM selected. Turnip can import the Qualcomm-private YUV formats that the
+video decoder and camera produce (for example `0x7FA30C06`,
+`YCbCr_420_SP_VENUS_UBWC`), so social and video apps no longer abort with
+`Invalid GrBackendFormat` when hwui runs on Vulkan. See
+[patches/README.md](patches/README.md) and the troubleshooting section of
+[docs/INSTALL.md](docs/INSTALL.md).
 
 Manual installation and rollback instructions are in
 [docs/INSTALL.md](docs/INSTALL.md).
