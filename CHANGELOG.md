@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [27.0.0-r3] - 2026-12-12
+
+Module metadata and an emulator package. The driver binary is unchanged from
+1.0.3.
+
+### Added
+
+* `scripts/package-adrenotools.sh` builds an adrenotools driver package
+  (`Android Driver Package`, `meta.json` + `libvulkan_freedreno.so`), so the
+  same build can be used by Winlator and other emulators without Magisk.
+  `publish.sh` uploads it next to the Magisk zip.
+
+### Changed
+
+* Release and module naming now follow the driver: **Turnip Vulkan Driver
+  27.0.0-r3 for Xiaomi 12 Lite** (author **Brunch**), `version=27.0.0-r3`,
+  `versionCode=270003`. The older `v1.0.3` release was replaced by this one;
+  `v1.0.1` stays for history.
+* The `-rN` suffix is a revision counter: `module.revision` holds `N`,
+  `versionCode` is `270000 + N`, and `scripts/bump-revision.sh` increments both
+  for the next packaged build.
+* The `id` stays `xiaomi12lite_turnip`, so this installs as a normal update
+  (no uninstall needed).
+* The description lists the device and the two features that matter (UBWC
+  swapchains via the device-tuned build, native Qualcomm-private YUV import)
+  without repeating the commit hash.
+
 ## [1.0.3] - 2026-12-12
 
 Fixes the video / social app abort in the driver instead of hiding it behind a

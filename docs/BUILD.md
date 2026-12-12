@@ -154,15 +154,32 @@ libm.so libz.so liblog.so libsync.so libnativewindow.so libdl.so libc.so
 ## Package
 
 ```bash
-./scripts/package.sh 1.0.3
+./scripts/package.sh 27.0.0-r3
 ```
 
 Creates:
 
 ```
-dist/xiaomi12lite-turnip-v1.0.3-magisk.zip
-dist/xiaomi12lite-turnip-v1.0.3-magisk.zip.sha256
+dist/xiaomi12lite-turnip-v27.0.0-r3-magisk.zip
+dist/xiaomi12lite-turnip-v27.0.0-r3-magisk.zip.sha256
 ```
+
+For emulators, build the adrenotools (ADPKG) package from the same binary:
+
+```bash
+./scripts/package-adrenotools.sh 27.0.0-r3
+# -> dist/xiaomi12lite-turnip-v27.0.0-r3-adrenotools.zip
+```
+
+It is a flat zip with `meta.json` (`schemaVersion` 1, `vendor` `Mesa`,
+`driverVersion`/`packageVersion` from the revision, `minApi` 30) and the driver
+as `libvulkan_freedreno.so`, exactly what adrenotools expects. `publish.sh`
+uploads it next to the Magisk zip when present.
+
+`module.prop` advertises its own version, independent from the zip name: the
+name carries a revision (`-rN`) and `versionCode` is `270000 + N`. The revision
+lives in `module.revision`; bump it before packaging a build that users should
+install, either by editing the file or with `./scripts/bump-revision.sh`.
 
 The zip contains `module.prop`,
 `META-INF/com/google/android/{update-binary,updater-script}` (the Magisk

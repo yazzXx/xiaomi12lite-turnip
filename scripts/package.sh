@@ -67,21 +67,31 @@ exit 0
 EOF
 chmod 0755 "$STAGE/META-INF/com/google/android/update-binary"
 
-# 1.2.3 -> 10203, so the manager can order versions numerically.
-VERSION_CODE="$(printf '%s' "$VERSION" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')"
+# The module reports its own version, tied to the Mesa release it contains, so
+# it does not have to match the repository/zip version. The revision (rN) lives
+# in module.revision and is bumped for every packaged build; versionCode grows
+# with it so Magisk keeps offering the update. scripts/bump-revision.sh does
+# both edits for you.
+MODULE_BASE_VERSION="${MODULE_BASE_VERSION:-27.0.0}"
+MODULE_REVISION="$(tr -dc '0-9' < "$ROOT/module.revision" 2>/dev/null || true)"
+MODULE_REVISION="${MODULE_REVISION:-1}"
+MODULE_VERSION="${MODULE_VERSION:-${MODULE_BASE_VERSION}-r${MODULE_REVISION}}"
+MODULE_VERSION_CODE="${MODULE_VERSION_CODE:-$((270000 + MODULE_REVISION))}"
 
 cat > "$STAGE/module.prop" <<EOF
 id=xiaomi12lite_turnip
-name=Turnip for Xiaomi 12 Lite (Adreno 642L)
-version=v$VERSION
-versionCode=$VERSION_CODE
-author=xiaomi12lite-turnip
-description=Mesa Turnip (freedreno/KGSL) for taoyao, Android arm64. Mesa ${MESA_COMMIT:-unknown}, built ${BUILD_DATE:-unknown}.
+name=Turnip Vulkan Driver ${MODULE_BASE_VERSION}-r${MODULE_REVISION} for Xiaomi 12 Lite
+version=$MODULE_VERSION
+versionCode=$MODULE_VERSION_CODE
+author=Brunch
+description=Mesa Turnip Vulkan Driver | Device-Optimized Configuration | Mesa ${MODULE_VERSION} | Adreno 642L | Snapdragon 778G | Xiaomi 12 Lite (taoyao).
 EOF
 
 # Small marker file so users can see what is installed.
 cat > "$STAGE/README.txt" <<EOF
-Xiaomi 12 Lite Turnip v$VERSION
+Turnip Vulkan Driver ${MODULE_BASE_VERSION}-r${MODULE_REVISION} for Xiaomi 12 Lite
+
+Mesa Turnip for the Xiaomi 12 Lite (taoyao), built for performance.
 
 Replaces /vendor/lib64/hw/vulkan.adreno.so with Mesa Turnip.
 Reboot after installing the module. Remove the module (or disable it in the

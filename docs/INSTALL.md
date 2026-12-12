@@ -1,11 +1,12 @@
 # Install / rollback
 
-Two installation paths are provided. **Magisk is strongly recommended**: it
-keeps the stock file intact and makes rollback a single reboot.
+Three installation paths are provided. **Magisk is strongly recommended** for
+the device: it keeps the stock file intact and makes rollback a single reboot.
+Emulators use the adrenotools package instead and do not need root.
 
 ## Option A — Magisk module (recommended)
 
-1. Build or download `xiaomi12lite-turnip-v1.0.3-magisk.zip` from the
+1. Build or download `xiaomi12lite-turnip-v27.0.0-r3-magisk.zip` from the
    [releases page](https://github.com/yazzXx/xiaomi12lite-turnip/releases).
 2. Open the Magisk app → **Modules** → **Install from storage**.
 3. Select the zip, let Magisk install it, then **reboot**.
@@ -23,7 +24,7 @@ map the driver.
 
 ### Uninstall / rollback
 
-* Magisk app → Modules → remove **Turnip for Xiaomi 12 Lite** → reboot.
+* Magisk app → Modules → remove **Turnip Vulkan Driver** → reboot.
 * Or, from a root shell / recovery:
 
   ```bash
@@ -37,7 +38,25 @@ map the driver.
 If the device does not boot after installing, Magisk's **safe mode** can be
 entered by holding Volume Down during boot; disable the module there.
 
-## Option B — manual replacement (root)
+## Option B — emulator / adrenotools (no root)
+
+Emulators that support custom Vulkan drivers through
+[adrenotools](https://github.com/bylaws/adrenotools) can load this build without
+touching the system.
+
+1. Download `xiaomi12lite-turnip-v27.0.0-r3-adrenotools.zip` from the
+   [releases page](https://github.com/yazzXx/xiaomi12lite-turnip/releases).
+2. Add it as a custom driver in the emulator's GPU driver settings (the exact
+   menu name depends on the app: "Install driver", "Add driver", "GPU driver"
+   ...).
+3. Select **Turnip Vulkan Driver 27.0.0-r3** and restart the emulator.
+
+The package contains `meta.json` and `libvulkan_freedreno.so`; adrenotools loads
+it only inside the emulator process. It requires Android 11 (API 30) or newer.
+The driver dlopen()s vendor gralloc helpers when present, so private video
+formats work on the phone and are simply skipped inside an emulator.
+
+## Option C — manual replacement (root)
 
 Only do this if you have a working backup and a way to restore it (custom
 recovery or a second root shell).
@@ -114,22 +133,22 @@ unpacking; this was fixed in **1.0.1**. Download the latest zip from the
 not rename or re-zip it. Check an archive locally with:
 
 ```bash
-unzip -l xiaomi12lite-turnip-v1.0.3-magisk.zip | grep META-INF/com/google/android
+unzip -l xiaomi12lite-turnip-v27.0.0-r3-magisk.zip | grep META-INF/com/google/android
 ```
 
 **Social/video apps abort with `Invalid GrBackendFormat`, `AHardwareBuffer_Format==2141391878`**
 `0x7FA30C06` is Qualcomm's private `YCbCr_420_SP_VENUS_UBWC` video format.
 The video decoder hands such buffers to the GPU, and hwui's Vulkan pipeline asks
-Skia for a backend format. Releases before **1.0.3** could not describe that
-format (Turnip has no vendor gralloc backend on this device), so Skia got none
-and aborted the app process.
+Skia for a backend format. Earlier releases could not describe that format
+(Turnip has no vendor gralloc backend on this device), so Skia got none and
+aborted the app process.
 
-Release **1.0.3** fixes this in the driver itself. It imports the buffer by
+This build fixes it in the driver itself. Turnip imports the buffer by
 asking Qualcomm's own `libgrallocutils.so` for the DRM format and plane layout
 and treats it as compressed `NV12`. No renderer override is involved: hwui
 keeps using Vulkan, and all apps keep the ROM's selected pipeline.
 
-If you still see this abort on 1.0.3 or newer, the ROM is probably using a
+If you still see this abort on the current build, the ROM is probably using a
 different private format. Collect the full `logcat` and the graphics buffer
 listing, then open an issue:
 

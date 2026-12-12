@@ -64,8 +64,13 @@ installs as `vulkan.adreno.so`.
 JOBS=4 ./scripts/build.sh
 
 # 3. Verify and package as a Magisk module
-./scripts/package.sh 1.0.3
-# -> dist/xiaomi12lite-turnip-v1.0.3-magisk.zip
+./scripts/bump-revision.sh      # only when packaging a new build for users
+./scripts/package.sh 27.0.0-r3
+# -> dist/xiaomi12lite-turnip-v27.0.0-r3-magisk.zip
+
+# 4. Optional: driver package for emulators using adrenotools
+./scripts/package-adrenotools.sh 27.0.0-r3
+# -> dist/xiaomi12lite-turnip-v27.0.0-r3-adrenotools.zip
 ```
 
 The build needs an **aarch64 Linux host** with clang 18, `ld.lld`, meson,
@@ -92,6 +97,8 @@ scripts/
   build.sh           cross-file generation, meson setup, ninja, artifacts
   verify.sh          ELF/ABI/dependency/alignment checks
   package.sh         Magisk module + sha256
+  package-adrenotools.sh  adrenotools (emulator) driver package
+  bump-revision.sh   increment the module revision (rN) for a new build
   publish.sh         create the GitHub repo, push, optional release asset
 src/compat/
   hw_get_module_shim.c   lazy libhardware resolver for app-namespace loading
@@ -126,7 +133,7 @@ recreated by the scripts.
 Use the Magisk module (recommended) or replace the vendor file manually:
 
 ```bash
-adb push dist/xiaomi12lite-turnip-v1.0.3-magisk.zip /sdcard/
+adb push dist/xiaomi12lite-turnip-v27.0.0-r3-magisk.zip /sdcard/
 # install from the Magisk app, then reboot
 ```
 
@@ -137,6 +144,13 @@ video decoder and camera produce (for example `0x7FA30C06`,
 `Invalid GrBackendFormat` when hwui runs on Vulkan. See
 [patches/README.md](patches/README.md) and the troubleshooting section of
 [docs/INSTALL.md](docs/INSTALL.md).
+
+For emulators that support custom Vulkan drivers through
+[adrenotools](https://github.com/bylaws/adrenotools) (Winlator, and other
+frontends with a "GPU driver" picker), install
+`xiaomi12lite-turnip-v27.0.0-r3-adrenotools.zip` instead. It contains
+`meta.json` and `libvulkan_freedreno.so`, needs no Magisk and only affects the
+emulator process (Android 11 / API 30 or newer).
 
 Manual installation and rollback instructions are in
 [docs/INSTALL.md](docs/INSTALL.md).

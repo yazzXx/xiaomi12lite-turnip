@@ -144,7 +144,14 @@ PY
   rm -f "$tmp"
 
   if [ -n "$release_id" ]; then
-    for asset in "$ZIP" "$ZIP.sha256"; do
+    assets=("$ZIP" "$ZIP.sha256")
+    # Optional adrenotools (ADPKG) package for emulators.
+    adreno="$DIST/xiaomi12lite-turnip-v$VERSION-adrenotools.zip"
+    if [ -f "$adreno" ]; then
+      assets+=("$adreno" "$adreno.sha256")
+    fi
+
+    for asset in "${assets[@]}"; do
       name="$(basename "$asset")"
       log "Uploading $name"
       curl -fsSL "${auth[@]}" -X POST \
