@@ -67,7 +67,7 @@ tree to the pinned commit with `git reset --hard`, then applies every
 `patches/*.patch` in filename order. A patch that does not apply aborts the
 build instead of silently producing an unpatched driver.
 
-The two shipped patches are documented in
+The three shipped patches are documented in
 [../patches/README.md](../patches/README.md):
 
 * `0001` fixes UBWC detection in the fallback gralloc backend on Android 16
@@ -75,6 +75,12 @@ The two shipped patches are documented in
 * `0002` asks Qualcomm gralloc for UBWC-compressed swapchain buffers through
   the `VkAndroidHardwareBufferUsageANDROID` output of
   `vkGetPhysicalDeviceImageFormatProperties2()`.
+* `0003` teaches the fallback gralloc backend Qualcomm's private YUV formats
+  (for example `0x7FA30C06`, `YCbCr_420_SP_VENUS_UBWC`). A small helper
+  `dlopen()`s `libgrallocutils.so`, asks it for the DRM format and plane
+  layout, and reports compressed `NV12`; `fdl6_layout_image()` then places the
+  UBWC metadata before the data offset that gralloc reports. This is what lets
+  hwui stay on its Vulkan pipeline when it samples video frames.
 
 Do not edit `src/mesa` by hand: the next build resets it. Add a patch file
 instead.
