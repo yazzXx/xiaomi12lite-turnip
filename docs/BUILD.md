@@ -83,8 +83,14 @@ The four shipped patches are documented in
   hwui stay on its Vulkan pipeline when it samples video frames.
 * `0004` describes legacy `HAL_PIXEL_FORMAT_YV12` buffers. QTI devices expose
   no legacy gralloc HAL module, so the fallback backend has no `lock_ycbcr` to
-  ask; the same `libgrallocutils.so` helper supplies the three plane strides
-  and offsets instead.
+  ask. The same `libgrallocutils.so` helper supplies the three plane strides
+  and offsets, but its `GetBufferLayout()` switches on the private handle's
+  format word, which need not match the format the AHardwareBuffer reports, so
+  the patch uses three layers: `GetBufferLayout()` when it really reports three
+  planes, `GetYUVPlaneInfo()` (independent of that format switch, with NV12
+  detection), and finally the standard linear YV12 geometry from the AHB
+  stride/height, which needs no vendor library. `dlopen()` also retries the
+  absolute `/vendor/lib64` and `/odm/lib64` paths.
 
 Do not edit `src/mesa` by hand: the next build resets it. Add a patch file
 instead.

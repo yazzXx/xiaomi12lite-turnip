@@ -4,6 +4,69 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [27.0.0-r5] - 2026-12-13
+
+Fix for the third report of the same hwui abort: the r4 YV12 fix depended on
+one specific vendor call taking one specific branch, and rejected the buffer
+when the device did not do so.
+
+### Fixed
+
+* **`Invalid GrBackendFormat. GrBackendApi==1, AHardwareBuffer_Format==842094169`
+  abort, still present after r4.** r4 taught the QTI helper about
+  `HAL_PIXEL_FORMAT_YV12` and required
+  `gralloc::GetBufferLayout()` to report three planes. That only happens when
+  the helper takes its explicit `0x32315659` branch, which switches on the
+  **private handle's** format word. gralloc keeps an internal format there and
+  it need not equal the format `AHardwareBuffer_describe()` reports: when the
+  two differ, `GetBufferLayout()` describes the buffer as one or two planes and
+  *succeeds*, r4 then rejected it (`num_planes != 3`), and
+  `vkGetAndroidHardwareBufferPropertiesANDROID()` returned
+  `VK_ERROR_INVALID_EXTERNAL_HANDLE` — the same abort as before.
+  * r4 also required `libgrallocutils.so` to be reachable through the
+    process's linker namespace. If that `dlopen()` failed, the driver returned
+    `-ENOSYS` and the generic fallback could still not use `lock_ycbcr`
+    (no gralloc HAL module), so the buffer was rejected again.
+  * r5 no longer relies on either condition. YV12 is described by three
+    independent layers: (1) `GetBufferLayout()` when it really reports three
+    planes, (2) `GetYUVPlaneInfo()` — it does not switch on the handle's format
+    word and returns the real Y/Cb/Cr addresses, including interleaved NV12
+    detection — and (3) the standard linear YV12 geometry derived from the
+    AHardwareBuffer stride and height, which needs no vendor library at all.
+    `HAL_PIXEL_FORMAT_YV12` is by definition linear and CPU-lockable, so the
+    third layer is a correct last resort rather than a guess.
+  * `dlopen()` now retries the absolute paths `/vendor/lib64/` and
+    `/odm/lib64/` when the bare-soname lookup fails in the application's
+    namespace.
+  * One-shot `MESA` log lines (`W`/`I`) now record which layer was used and
+    what the vendor helpers returned (`AHB format`, `handle format`, planes,
+    strides, offsets, `GetYUVPlaneInfo` return code), so a single `logcat`
+    shows the real path on the phone.
+
+### Notes
+
+* Verified in the build chroot against this phone's `libgrallocutils.so`:
+  `GetBufferLayout()` reports 3 planes for handle format `0x32315659`, 1 plane
+  for RGBA, 2 planes for NV21 (`0x11`) and 2 planes for Venus UBWC
+  (`0x7fa30c06`).
+* Synthetic `AHardwareBuffer` end-to-end test: the r4 driver returns
+  `INVALID_EXTERNAL_HANDLE` for a YV12 AHB whose handle format is RGBA, and
+  also when `libgrallocutils.so` cannot be loaded. The r5 driver returns
+  `VK_SUCCESS` with `VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM` in both cases, and
+  when the vendor library reports an interleaved layout it describes the
+  buffer as `VK_FORMAT_G8_B8R8_2PLANE_420_UNORM` instead.
+* The r3 Venus/UBWC video path is unchanged: it still succeeds when
+  `libgrallocutils.so` is available and is still rejected when it is not.
+* Still not verified on the phone itself: the build host has no app process
+  and no logcat. If the abort survives r5, captured `MESA`/`HWUI` logcat
+  lines from the crash are needed to identify the remaining condition.
+
+### Changed
+
+* `module.prop` is **Turnip Vulkan Driver 27.0.0-r5 for Xiaomi 12 Lite**
+  (author **Brunch**), `version=27.0.0-r5`, `versionCode=270005`. The module
+  `id` stays `xiaomi12lite_turnip`, so r5 is a normal in-place update over r4.
+
 ## [27.0.0-r4] - 2026-12-13
 
 Fix for the second hwui abort reported against r3: the public legacy planar

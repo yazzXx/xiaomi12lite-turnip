@@ -1,6 +1,8 @@
+diff --git a/src/util/u_gralloc/u_gralloc_qti.c b/src/util/u_gralloc/u_gralloc_qti.c
+index b46b41a..e795de1 100644
 --- a/src/util/u_gralloc/u_gralloc_qti.c
 +++ b/src/util/u_gralloc/u_gralloc_qti.c
-@@ -19,6 +19,16 @@
+@@ -19,16 +19,46 @@
   * lazily (never at link time, it is a vendor library) and ask it for the DRM
   * format and plane layout.  Any failure leaves the generic backend in charge,
   * so this can only ever add support.
@@ -12,12 +14,42 @@
 + * service), so that call is unavailable and every YV12 AHardwareBuffer used
 + * to be rejected with VK_ERROR_INVALID_EXTERNAL_HANDLE.  Skia turns that into
 + * an empty GrBackendFormat and hwui aborts with "Invalid GrBackendFormat".
-+ * GetBufferLayout() does know the format (see its explicit 0x32315659 branch)
-+ * and returns the three planes, so use it instead.
++ *
++ * GetBufferLayout() has an explicit 0x32315659 branch, but that branch uses
++ * the *handle's* format word.  gralloc keeps an internal format in
++ * private_handle_t and it does not necessarily match the format that
++ * AHardwareBuffer_describe() reports (the requested AHB format).  When the two
++ * disagree, GetBufferLayout() silently takes its generic two-plane path and
++ * reports success, so a YV12 buffer ends up described as a two-plane format
++ * and Skia still gets an unusable external format.  Therefore YV12 is
++ * described here with a layered helper that never trusts the handle's format
++ * word: the layout helper first, then GetYUVPlaneInfo() directly (which
++ * returns the real y/cb/cr addresses, independent of the format switch), and
++ * finally the standard planar YV12 geometry derived from the AHB stride.
++ *
++ * The last layer needs no vendor library at all.  HAL_PIXEL_FORMAT_YV12 is by
++ * definition a linear, CPU lockable format, so when libgrallocutils.so cannot
++ * be loaded in the application's linker namespace (which is the other way the
++ * r4 fix could fail on a device) the buffer is still described correctly from
++ * the AHardwareBuffer descriptor alone.
   */
  
  #include "u_gralloc_internal.h"
-@@ -36,6 +46,10 @@
+ 
+ #include <dlfcn.h>
+ #include <errno.h>
++#include <stddef.h>
+ #include <stdint.h>
++#include <stdio.h>
++#include <string.h>
+ 
+ #include "drm-uapi/drm_fourcc.h"
+ #include "util/log.h"
++#include "util/macros.h"
+ #include "util/simple_mtx.h"
+ 
+ /* See Qualcomm's gralloc_priv.h.  The private formats live in a small range
+@@ -36,6 +66,20 @@
   */
  #define HAL_PIXEL_FORMAT_YCbCr_420_SP_VENUS_UBWC 0x7fa30c06
  
@@ -25,10 +57,308 @@
 +#define HAL_PIXEL_FORMAT_YV12 0x32315659
 +#endif
 +
++/* Fields of Qualcomm's private_handle_t, as read by the vendor library
++ * (gralloc::GetYUVPlaneInfo and gralloc::GetBufferLayout).  These are only
++ * used for diagnostics and for the last-resort YV12 fallback; every access is
++ * bounds checked against the native handle.
++ */
++#define QTI_HANDLE_WIDTH_OFFSET  0x1c
++#define QTI_HANDLE_HEIGHT_OFFSET 0x20
++#define QTI_HANDLE_FORMAT_OFFSET 0x2c
++#define QTI_HANDLE_BASE_OFFSET   0x54
++
  typedef void (*qti_get_drm_format_fn)(uint32_t format, uint32_t flags,
                                        uint32_t *drm_fourcc,
                                        uint64_t *drm_modifier);
-@@ -86,7 +100,10 @@
+@@ -43,10 +87,27 @@ typedef int (*qti_get_buffer_layout_fn)(void *handle, uint32_t stride[4],
+                                         uint32_t offset[4],
+                                         uint32_t *num_planes);
+ 
++/* struct android_ycbcr from <system/graphics.h>.  Repeated here so that this
++ * file does not depend on the Android headers being installed.
++ */
++struct qti_android_ycbcr {
++   void *y;
++   void *cb;
++   void *cr;
++   size_t ystride;
++   size_t cstride;
++   size_t chroma_step;
++   uint32_t reserved[8];
++};
++
++typedef int (*qti_get_yuv_plane_info_fn)(const void *handle,
++                                         struct qti_android_ycbcr *ycbcr);
++
+ static simple_mtx_t qti_mutex = SIMPLE_MTX_INITIALIZER;
+ static bool qti_init_done;
+ static qti_get_drm_format_fn qti_get_drm_format;
+ static qti_get_buffer_layout_fn qti_get_buffer_layout;
++static qti_get_yuv_plane_info_fn qti_get_yuv_plane_info;
+ 
+ static void
+ qti_init(void)
+@@ -57,9 +118,38 @@ qti_init(void)
+ 
+    qti_init_done = true;
+ 
++   const char *error = "unknown error";
+    void *lib = dlopen("libgrallocutils.so", RTLD_NOW | RTLD_LOCAL);
++   if (lib) {
++      error = NULL;
++   } else {
++      /* The vendor library lives in /vendor/lib64, which is reachable through
++       * the "sphal" linker namespace on a real device.  Some application
++       * namespaces do not search that directory for a bare soname, so fall
++       * back to the absolute paths before giving up.
++       */
++      const char *dl_error = dlerror();
++      static char first_error[160];
++      if (dl_error)
++         snprintf(first_error, sizeof(first_error), "%s", dl_error);
++      error = first_error;
++
++      static const char *const paths[] = {
++         "/vendor/lib64/libgrallocutils.so",
++         "/odm/lib64/libgrallocutils.so",
++      };
++      for (unsigned i = 0; i < ARRAY_SIZE(paths) && !lib; i++)
++         lib = dlopen(paths[i], RTLD_NOW | RTLD_LOCAL);
++
++      if (lib) {
++         mesa_logi("QTI gralloc helpers loaded from an absolute path "
++                   "(soname lookup failed: %s)", error);
++         error = NULL;
++      }
++   }
++
+    if (!lib) {
+-      mesa_logi("QTI gralloc helpers unavailable: %s", dlerror());
++      mesa_logw("QTI gralloc helpers unavailable: %s", error);
+       goto out;
+    }
+ 
+@@ -70,11 +160,16 @@ qti_init(void)
+       (qti_get_drm_format_fn)dlsym(lib, "_ZN7gralloc12GetDRMFormatEjjPjPm");
+    qti_get_buffer_layout = (qti_get_buffer_layout_fn)dlsym(
+       lib, "_ZN7gralloc15GetBufferLayoutEP16private_handle_tPjS2_S2_");
++   qti_get_yuv_plane_info = (qti_get_yuv_plane_info_fn)dlsym(
++      lib, "_ZN7gralloc15GetYUVPlaneInfoEPK16private_handle_tP13android_ycbcr");
+ 
+    if (!qti_get_drm_format || !qti_get_buffer_layout) {
+-      mesa_logw("QTI gralloc helpers are missing expected symbols");
++      mesa_logw("QTI gralloc helpers are missing expected symbols "
++                "(GetDRMFormat=%p GetBufferLayout=%p)",
++                (void *)qti_get_drm_format, (void *)qti_get_buffer_layout);
+       qti_get_drm_format = NULL;
+       qti_get_buffer_layout = NULL;
++      qti_get_yuv_plane_info = NULL;
+       dlclose(lib);
+    }
+ 
+@@ -82,17 +177,222 @@ out:
+    simple_mtx_unlock(&qti_mutex);
+ }
+ 
++/* Bounds checked access to the integers appended to native_handle_t. */
++static bool
++qti_handle_range_ok(const native_handle_t *handle, size_t offset, size_t size)
++{
++   if (!handle || handle->numFds < 0 || handle->numInts < 0)
++      return false;
++
++   const size_t total = sizeof(native_handle_t) +
++                        sizeof(int) * (size_t)(handle->numFds + handle->numInts);
++   return offset <= total && size <= total - offset;
++}
++
++static uint32_t
++qti_handle_u32(const native_handle_t *handle, size_t offset)
++{
++   uint32_t value = 0;
++   if (qti_handle_range_ok(handle, offset, sizeof(value)))
++      memcpy(&value, (const char *)handle + offset, sizeof(value));
++   return value;
++}
++
++static uint64_t
++qti_handle_u64(const native_handle_t *handle, size_t offset)
++{
++   uint64_t value = 0;
++   if (qti_handle_range_ok(handle, offset, sizeof(value)))
++      memcpy(&value, (const char *)handle + offset, sizeof(value));
++   return value;
++}
++
++static void
++qti_fill_yv12(struct u_gralloc_buffer_handle *hnd,
++              struct u_gralloc_buffer_basic_info *out,
++              const uint32_t strides[3], const uint32_t offsets[3])
++{
++   out->drm_fourcc = DRM_FORMAT_YVU420;
++   out->modifier = DRM_FORMAT_MOD_LINEAR;
++   out->num_planes = 3;
++
++   for (unsigned i = 0; i < 3; i++) {
++      out->fds[i] = hnd->handle->data[0];
++      out->offsets[i] = offsets[i];
++      out->strides[i] = strides[i];
++   }
++}
++
++static int
++qti_describe_yv12(struct u_gralloc_buffer_handle *hnd,
++                  struct u_gralloc_buffer_basic_info *out)
++{
++   const native_handle_t *handle = hnd->handle;
++   const uint32_t handle_format = qti_handle_u32(handle, QTI_HANDLE_FORMAT_OFFSET);
++   const uint32_t width = qti_handle_u32(handle, QTI_HANDLE_WIDTH_OFFSET);
++   const uint32_t height = qti_handle_u32(handle, QTI_HANDLE_HEIGHT_OFFSET);
++   uint32_t strides[4] = {0}, offsets[4] = {0}, num_planes = 0;
++
++   /* Layer 1: Qualcomm's layout helper.  This is the authoritative source
++    * when the private handle is an actual QTI YV12 handle.
++    */
++   if (qti_get_buffer_layout &&
++       qti_get_buffer_layout((void *)handle, strides, offsets, &num_planes) == 0 &&
++       num_planes == 3 &&
++       strides[0] != 0 && strides[1] != 0 && strides[2] != 0) {
++      qti_fill_yv12(hnd, out, strides, offsets);
++      return 0;
++   }
++
++   static bool logged_layout_failure;
++   if (!logged_layout_failure) {
++      logged_layout_failure = true;
++      mesa_logw("QTI gralloc: YV12 AHardwareBuffer not described by "
++                "GetBufferLayout (AHB format=%#x, handle format=%#x, %ux%u, "
++                "numFds=%d, planes=%u, strides=%u/%u/%u)",
++                (unsigned)hnd->hal_format, (unsigned)handle_format,
++                (unsigned)width, (unsigned)height, handle->numFds,
++                (unsigned)num_planes, (unsigned)strides[0],
++                (unsigned)strides[1], (unsigned)strides[2]);
++   }
++
++   /* Layer 2: ask the YUV plane helper directly.  It does not switch on the
++    * handle's format word; it returns the addresses and strides of the Y, Cb
++    * and Cr planes it finds in the metadata.  The addresses are turned into
++    * offsets relative to the start of the buffer.
++    */
++   if (qti_get_yuv_plane_info) {
++      struct qti_android_ycbcr ycbcr;
++      memset(&ycbcr, 0, sizeof(ycbcr));
++
++      const int yuv_rc = qti_get_yuv_plane_info(handle, &ycbcr);
++
++      if (yuv_rc == 0 &&
++          ycbcr.y != NULL && ycbcr.cb != NULL && ycbcr.cr != NULL &&
++          ycbcr.ystride != 0 && ycbcr.cstride != 0) {
++         const uint64_t base = qti_handle_u64(handle, QTI_HANDLE_BASE_OFFSET);
++         const uint64_t y = (uint64_t)(uintptr_t)ycbcr.y;
++         const uint64_t ref = (base != 0 && y >= base) ? base : y;
++         const uint64_t oy = y - ref;
++         const uint64_t ocb = (uint64_t)(uintptr_t)ycbcr.cb - ref;
++         const uint64_t ocr = (uint64_t)(uintptr_t)ycbcr.cr - ref;
++         const uint64_t delta = ocb > ocr ? ocb - ocr : ocr - ocb;
++
++         /* True planar YV12: three separate planes.  The chroma planes must be
++          * at least one chroma row apart; an interleaved Cb/Cr pair is only
++          * one byte apart and is handled below.
++          */
++         if (ycbcr.chroma_step != 2 && delta >= ycbcr.cstride &&
++             oy <= UINT32_MAX && ocb > oy && ocr > oy &&
++             ocb <= UINT32_MAX && ocr <= UINT32_MAX) {
++            const uint32_t st[3] = {
++               (uint32_t)ycbcr.ystride,
++               (uint32_t)ycbcr.cstride,
++               (uint32_t)ycbcr.cstride,
++            };
++            /* DRM_FORMAT_YVU420 plane order is Y, V (Cr), U (Cb). */
++            const uint32_t of[3] = {
++               (uint32_t)oy, (uint32_t)ocr, (uint32_t)ocb,
++            };
++
++            static bool logged_planar_fallback;
++            if (!logged_planar_fallback) {
++               logged_planar_fallback = true;
++               mesa_logi("QTI gralloc: YV12 AHardwareBuffer described by "
++                         "GetYUVPlaneInfo (handle format=%#x, %ux%u, "
++                         "strides=%u/%u/%u, offsets=%u/%u/%u)",
++                         (unsigned)handle_format, (unsigned)width,
++                         (unsigned)height, st[0], st[1], st[2],
++                         of[0], of[1], of[2]);
++            }
++
++            qti_fill_yv12(hnd, out, st, of);
++            return 0;
++         }
++
++         /* The buffer is really interleaved: only NV12 (Cb before Cr) has a
++          * Vulkan external format.  NV21 needs a component swizzle, which is
++          * not available here.
++          */
++         if (ycbcr.chroma_step == 2 && ocb < ocr &&
++             oy <= UINT32_MAX && ocb > oy && ocb <= UINT32_MAX) {
++            out->drm_fourcc = DRM_FORMAT_NV12;
++            out->modifier = DRM_FORMAT_MOD_LINEAR;
++            out->num_planes = 2;
++            out->fds[0] = out->fds[1] = handle->data[0];
++            out->offsets[0] = (uint32_t)oy;
++            out->offsets[1] = (uint32_t)ocb;
++            out->strides[0] = (uint32_t)ycbcr.ystride;
++            out->strides[1] = (uint32_t)ycbcr.cstride;
++
++            mesa_logw("QTI gralloc: YV12 AHardwareBuffer is interleaved, "
++                      "describing it as NV12");
++            return 0;
++         }
++      }
++
++      static bool logged_yuv_failure;
++      if (!logged_yuv_failure) {
++         logged_yuv_failure = true;
++         mesa_logw("QTI gralloc: GetYUVPlaneInfo did not describe the YV12 "
++                   "buffer (rc=%d, y=%p cb=%p cr=%p, ystride=%zu cstride=%zu "
++                   "chroma_step=%zu)",
++                   yuv_rc, ycbcr.y, ycbcr.cb, ycbcr.cr, ycbcr.ystride,
++                   ycbcr.cstride, ycbcr.chroma_step);
++      }
++   }
++
++   /* Layer 3: standard planar YV12 geometry.  The AHB stride describes the Y
++    * plane and YV12 halves the resolution of both chroma planes.  This can
++    * only be reached when the vendor helpers reject the handle; it keeps
++    * hwui from aborting, but it assumes the common linear layout (and is
++    * logged so it can be identified on a device).
++    */
++   const uint32_t stride = hnd->pixel_stride != 0 ? hnd->pixel_stride : width;
++   if (stride == 0 || height == 0)
++      return -ENOENT;
++
++   const uint32_t cstride = stride / 2;
++   const uint32_t cheight = (height + 1) / 2;
++   const uint64_t v_offset = (uint64_t)stride * height;
++   const uint64_t u_offset = v_offset + (uint64_t)cstride * cheight;
++   if (cstride == 0 || u_offset > UINT32_MAX)
++      return -ENOENT;
++
++   const uint32_t st[3] = { stride, cstride, cstride };
++   const uint32_t of[3] = { 0, (uint32_t)v_offset, (uint32_t)u_offset };
++
++   static bool logged_computed_fallback;
++   if (!logged_computed_fallback) {
++      logged_computed_fallback = true;
++      mesa_logw("QTI gralloc: YV12 AHardwareBuffer described from the AHB "
++                "stride alone (stride=%u, %ux%u, V=%u U=%u)",
++                (unsigned)stride, (unsigned)width, (unsigned)height,
++                (unsigned)of[1], (unsigned)of[2]);
++   }
++
++   qti_fill_yv12(hnd, out, st, of);
++   return 0;
++}
++
+ int
  u_gralloc_qti_get_buffer_info(struct u_gralloc_buffer_handle *hnd,
                                struct u_gralloc_buffer_basic_info *out)
  {
@@ -40,63 +370,13 @@
        return -ENOENT;
  
     if (!hnd->handle || hnd->handle->numFds < 1)
-@@ -99,19 +116,52 @@
-    uint32_t drm_fourcc = 0;
-    uint64_t drm_modifier = DRM_FORMAT_MOD_INVALID;
- 
--   /* The format already selects the compressed variant, do not depend on the
--    * private flag word (some gralloc versions do not set it on imported
--    * handles).
--    */
--   qti_get_drm_format(hnd->hal_format, 0, &drm_fourcc, &drm_modifier);
-+   if (is_yv12) {
-+      /* GetDRMFormat() has no DRM fourcc for the legacy planar YV12 format and
-+       * returns the HAL format code unchanged, so map it here.  DRM calls the
-+       * equivalent Y/V/U layout DRM_FORMAT_YVU420.
-+       */
-+      drm_fourcc = DRM_FORMAT_YVU420;
-+      drm_modifier = DRM_FORMAT_MOD_LINEAR;
-+   } else {
-+      /* The format already selects the compressed variant, do not depend on the
-+       * private flag word (some gralloc versions do not set it on imported
-+       * handles).
-+       */
-+      qti_get_drm_format(hnd->hal_format, 0, &drm_fourcc, &drm_modifier);
- 
--   if (drm_fourcc != DRM_FORMAT_NV12)
--      return -ENOENT;
-+      if (drm_fourcc != DRM_FORMAT_NV12)
-+         return -ENOENT;
-+   }
- 
-    uint32_t strides[4] = {0}, offsets[4] = {0}, num_planes = 0;
-    if (qti_get_buffer_layout((void *)hnd->handle, strides, offsets, &num_planes) != 0)
        return -ENOENT;
  
-+   if (is_yv12) {
-+      /* GetBufferLayout() has an explicit HAL_PIXEL_FORMAT_YV12 branch and
-+       * reports the Y, V and U planes of the single dma-buf that backs the
-+       * buffer.  YV12 is a single-buffer format, so a multi-fd handle cannot
-+       * be described this way.
-+       */
-+      if (hnd->handle->numFds != 1 || num_planes != 3 ||
-+          strides[0] == 0 || strides[1] == 0 || strides[2] == 0)
-+         return -ENOENT;
+    qti_init();
 +
-+      out->drm_fourcc = drm_fourcc;
-+      out->modifier = drm_modifier;
-+      out->num_planes = 3;
++   if (is_yv12)
++      return qti_describe_yv12(hnd, out);
 +
-+      for (unsigned i = 0; i < 3; i++) {
-+         /* Plane 0 legitimately starts at offset 0. */
-+         out->fds[i] = hnd->handle->data[0];
-+         out->offsets[i] = offsets[i];
-+         out->strides[i] = strides[i];
-+      }
-+
-+      return 0;
-+   }
-+
-    if (num_planes != 2 || strides[0] == 0 || strides[1] == 0)
-       return -ENOENT;
+    if (!qti_get_drm_format || !qti_get_buffer_layout)
+       return -ENOSYS;
  
