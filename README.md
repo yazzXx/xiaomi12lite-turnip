@@ -64,13 +64,14 @@ installs as `vulkan.adreno.so`.
 JOBS=4 ./scripts/build.sh
 
 # 3. Verify and package as a Magisk module
-./scripts/bump-revision.sh      # only when packaging a new build for users
-./scripts/package.sh 27.0.0-r3
-# -> dist/xiaomi12lite-turnip-v27.0.0-r3-magisk.zip
+#    r1 is the first release of the PGO+BOLT line; versionCode is 270001, so
+#    Magisk treats it as its own line rather than an upgrade of r3.
+./scripts/package.sh 27.0.0-r1
+# -> dist/xiaomi12lite-turnip-v27.0.0-r1-magisk.zip
 
 # 4. Optional: driver package for emulators using adrenotools
-./scripts/package-adrenotools.sh 27.0.0-r3
-# -> dist/xiaomi12lite-turnip-v27.0.0-r3-adrenotools.zip
+./scripts/package-adrenotools.sh 27.0.0-r1
+# -> dist/xiaomi12lite-turnip-v27.0.0-r1-adrenotools.zip
 ```
 
 The build needs an **aarch64 Linux host** with clang 18, `ld.lld`, meson,
@@ -100,6 +101,17 @@ scripts/
   package-adrenotools.sh  adrenotools (emulator) driver package
   bump-revision.sh   increment the module revision (rN) for a new build
   publish.sh         create the GitHub repo, push, optional release asset
+  pgo-merge.sh       merge *.profraw from the instrumented driver
+  perf-record.sh     record the BOLT profile, with build-id verification
+  bolt.sh            apply llvm-bolt and check the resulting layout
+  finalize-bolt.sh   strip, re-check, verify, update BUILD_INFO
+  check-elf-layout.sh  program-header congruence guard for BOLT output
+tools/
+  turnip-train.c     Vulkan training workload (GPU-verified)
+  shaders/           GLSL sources + embedded SPIR-V header
+  build-train.sh     cross-compile the trainer for Android aarch64
+  bench-drivers.sh   interleaved A/B timing of driver builds
+  turnip-smoke.c     minimal HAL smoke test
 src/compat/
   hw_get_module_shim.c   lazy libhardware resolver for app-namespace loading
 patches/
@@ -109,6 +121,7 @@ patches/
 docs/
   DEVICE.md          verified device facts and stock-driver analysis
   BUILD.md           build environment, flags, internals
+  PGO-BOLT.md        PGO + BOLT pipeline and the aarch64 constraints
   INSTALL.md         Magisk/manual install, rollback, verification
 ```
 
@@ -127,13 +140,21 @@ recreated by the scripts.
   win on Adreno and is what the stock driver does.
 * `-Dandroid-strict=false` keeps the full extension set exposed by Mesa instead
   of limiting it to the Android-required allow-list.
+* **PGO + BOLT (27.0.0-r1).** The driver is compiled with LLVM PGO from counts
+  collected on this phone's Adreno 642L, then laid out with BOLT using a `perf`
+  profile of that same binary: 427 functions have a non-empty profile and the
+  block layout of 147 functions was reordered. ARM has no LBR, so function and
+  block order come from sampled instruction counts (`exec-count`, `normal`), not
+  from branch edges; see [docs/PGO-BOLT.md](docs/PGO-BOLT.md). Timing the
+  trainer with `tools/bench-drivers.sh` stayed inside run-to-run noise, so this
+  release does not claim a speedup - only that the layout is profile-driven.
 
 ## Install
 
 Use the Magisk module (recommended) or replace the vendor file manually:
 
 ```bash
-adb push dist/xiaomi12lite-turnip-v27.0.0-r3-magisk.zip /sdcard/
+adb push dist/xiaomi12lite-turnip-v27.0.0-r1-magisk.zip /sdcard/
 # install from the Magisk app, then reboot
 ```
 
@@ -148,7 +169,7 @@ video decoder and camera produce (for example `0x7FA30C06`,
 For emulators that support custom Vulkan drivers through
 [adrenotools](https://github.com/bylaws/adrenotools) (Winlator, and other
 frontends with a "GPU driver" picker), install
-`xiaomi12lite-turnip-v27.0.0-r3-adrenotools.zip` instead. It contains
+`xiaomi12lite-turnip-v27.0.0-r1-adrenotools.zip` instead. It contains
 `meta.json` and `libvulkan_freedreno.so`, needs no Magisk and only affects the
 emulator process (Android 11 / API 30 or newer).
 

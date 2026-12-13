@@ -63,7 +63,8 @@ The script:
 ### Patches
 
 `build.sh` treats `src/mesa` as a managed dependency: it resets the tracked
-tree to the pinned commit with `git reset --hard`, then applies every
+tree to the pinned commit with `git reset --hard`, removes untracked files left
+by earlier patch runs with `git clean -fd`, then applies every
 `patches/*.patch` in filename order. A patch that does not apply aborts the
 build instead of silently producing an unpatched driver.
 
@@ -160,21 +161,21 @@ libm.so libz.so liblog.so libsync.so libnativewindow.so libdl.so libc.so
 ## Package
 
 ```bash
-./scripts/package.sh 27.0.0-r3
+./scripts/package.sh 27.0.0-r1
 ```
 
 Creates:
 
 ```
-dist/xiaomi12lite-turnip-v27.0.0-r3-magisk.zip
-dist/xiaomi12lite-turnip-v27.0.0-r3-magisk.zip.sha256
+dist/xiaomi12lite-turnip-v27.0.0-r1-magisk.zip
+dist/xiaomi12lite-turnip-v27.0.0-r1-magisk.zip.sha256
 ```
 
 For emulators, build the adrenotools (ADPKG) package from the same binary:
 
 ```bash
-./scripts/package-adrenotools.sh 27.0.0-r3
-# -> dist/xiaomi12lite-turnip-v27.0.0-r3-adrenotools.zip
+./scripts/package-adrenotools.sh 27.0.0-r1
+# -> dist/xiaomi12lite-turnip-v27.0.0-r1-adrenotools.zip
 ```
 
 It is a flat zip with `meta.json` (`schemaVersion` 1, `vendor` `Mesa`,
@@ -186,6 +187,29 @@ uploads it next to the Magisk zip when present.
 name carries a revision (`-rN`) and `versionCode` is `270000 + N`. The revision
 lives in `module.revision`; bump it before packaging a build that users should
 install, either by editing the file or with `./scripts/bump-revision.sh`.
+
+## PGO and BOLT
+
+The driver can be built with profile-guided optimisation and BOLT layout
+optimisation. Both stages need profiles collected on the device GPU; see
+[PGO-BOLT.md](PGO-BOLT.md) for the full workflow, the Android userspace setup,
+the trainer and the exact commands.
+
+The additional build knobs are:
+
+| variable | values | meaning |
+| --- | --- | --- |
+| `PGO_MODE` | `off`, `generate`, `use` | instrument, consume a profile, or normal build |
+| `PGO_PROFILE` | path | merged `.profdata` for `PGO_MODE=use` |
+| `PGO_DIR` | Android path | where the instrumented driver writes `.profraw` (`/data/local/tmp/pgo`) |
+| `EMIT_RELOCS` | `0`, `1` | add `-Wl,--emit-relocs`; required for BOLT |
+| `KEEP_SYMBOLS` | `0`, `1` | skip `llvm-strip`; required for BOLT |
+| `BUILD_DIR` | path | build directory (default `build-android`) |
+| `ARTIFACT_DIR` | path | artifact directory (default `artifacts`) |
+| `LOGS_DIR` | path | log directory (default `logs`) |
+
+`PGO_MODE=off` is the default, so a plain `scripts/build.sh` produces exactly
+the same flags as the stable branch.
 
 The zip contains `module.prop`,
 `META-INF/com/google/android/{update-binary,updater-script}` (the Magisk

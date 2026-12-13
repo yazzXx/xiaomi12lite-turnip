@@ -1,0 +1,34 @@
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0) buffer B {
+   uint data[];
+};
+
+layout(push_constant) uniform PC {
+   uint seed;
+   uint count;
+} pc;
+
+shared uint partial[64];
+
+void main()
+{
+   uint i = gl_GlobalInvocationID.x;
+   uint v = 0u;
+   if (i < pc.count)
+      v = data[i] ^ pc.seed;
+   v = v * 747796405u + 2891336453u;
+   v ^= v >> 16;
+
+   partial[gl_LocalInvocationID.x] = v;
+   barrier();
+   for (uint s = 32u; s > 0u; s >>= 1) {
+      if (gl_LocalInvocationID.x < s)
+         partial[gl_LocalInvocationID.x] += partial[gl_LocalInvocationID.x + s];
+      barrier();
+   }
+   if (gl_LocalInvocationID.x == 0u)
+      atomicAdd(data[pc.count], partial[0]);
+}
