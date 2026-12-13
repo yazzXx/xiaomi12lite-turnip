@@ -6,7 +6,7 @@ Emulators use the adrenotools package instead and do not need root.
 
 ## Option A — Magisk module (recommended)
 
-1. Build or download `xiaomi12lite-turnip-v27.0.0-r3-magisk.zip` from the
+1. Build or download `xiaomi12lite-turnip-v27.0.0-r1-magisk.zip` from the
    [releases page](https://github.com/yazzXx/xiaomi12lite-turnip/releases).
 2. Open the Magisk app → **Modules** → **Install from storage**.
 3. Select the zip, let Magisk install it, then **reboot**.
@@ -44,12 +44,12 @@ Emulators that support custom Vulkan drivers through
 [adrenotools](https://github.com/bylaws/adrenotools) can load this build without
 touching the system.
 
-1. Download `xiaomi12lite-turnip-v27.0.0-r3-adrenotools.zip` from the
+1. Download `xiaomi12lite-turnip-v27.0.0-r1-adrenotools.zip` from the
    [releases page](https://github.com/yazzXx/xiaomi12lite-turnip/releases).
 2. Add it as a custom driver in the emulator's GPU driver settings (the exact
    menu name depends on the app: "Install driver", "Add driver", "GPU driver"
    ...).
-3. Select **Turnip Vulkan Driver 27.0.0-r3** and restart the emulator.
+3. Select **Turnip Vulkan Driver 27.0.0-r1** and restart the emulator.
 
 The package contains `meta.json` and `libvulkan_freedreno.so`; adrenotools loads
 it only inside the emulator process. It requires Android 11 (API 30) or newer.
@@ -133,7 +133,7 @@ unpacking; this was fixed in **1.0.1**. Download the latest zip from the
 not rename or re-zip it. Check an archive locally with:
 
 ```bash
-unzip -l xiaomi12lite-turnip-v27.0.0-r3-magisk.zip | grep META-INF/com/google/android
+unzip -l xiaomi12lite-turnip-v27.0.0-r1-magisk.zip | grep META-INF/com/google/android
 ```
 
 **Social/video apps abort with `Invalid GrBackendFormat`, `AHardwareBuffer_Format==2141391878`**

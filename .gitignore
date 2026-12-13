@@ -8,9 +8,10 @@ artifacts/*
 
 # Fetched sources / toolchains (re-created by scripts)
 src/mesa/
-src/aosp-headers/
-toolchains/
+src/aosp-headers
+toolchains
 logs/
+pgo/
 *.zip
 
 # Editor / OS noise

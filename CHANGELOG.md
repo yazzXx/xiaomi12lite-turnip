@@ -4,6 +4,66 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [27.0.0-r1] - 2026-12-12
+
+First profile-guided build. The driver is compiled with LLVM PGO using counts
+collected on this phone's Adreno 642L, then laid out with BOLT using a `perf`
+profile recorded from that optimized binary. Nothing is synthetic: every
+profile comes from running the trainer on the real KGSL device.
+
+### Added
+
+* `PGO_MODE=generate|use`, `PGO_PROFILE`, `PGO_DIR`, `EMIT_RELOCS` and
+  `KEEP_SYMBOLS` in `scripts/build.sh`, plus `BUILD_DIR`, `ARTIFACT_DIR` and
+  `LOGS_DIR` so several build stages can coexist. A plain build is unchanged.
+* `tools/turnip-train.c` + `tools/shaders/`: a Vulkan training workload that
+  creates 14 pipelines per iteration, draws indexed quads with MSAA and depth
+  state, samples textures, runs storage-buffer and storage-image compute with
+  shared-memory reduction and atomics, and verifies every result on the CPU.
+  A profile is only accepted if the run prints `verification: ok`.
+* `scripts/pgo-merge.sh`, `scripts/perf-record.sh`, `scripts/bolt.sh`,
+  `scripts/finalize-bolt.sh` and `scripts/check-elf-layout.sh`, plus
+  `tools/bench-drivers.sh` for repeatable A/B timing.
+* `docs/PGO-BOLT.md`: chroot setup, training, profile merge, perf recording,
+  BOLT invocation and the aarch64-specific constraints.
+
+### Changed
+
+* `scripts/build.sh` now runs `git clean -fd` on the Mesa tree before applying
+  patches. Patch 0003 adds a file, and `git reset --hard` alone left it behind,
+  which made a rebuild fail with "already exists in working directory".
+* `BUILD_INFO.txt` records `pgo_mode`, `pgo_profile_sha256` and `emit_relocs`;
+  `finalize-bolt.sh` appends the BOLT revision, the `perf` profile hash and the
+  sample count.
+
+### Build provenance
+
+* Instrumented driver: `-fprofile-generate=/data/local/tmp/pgo`, trainer run on
+  the Adreno 642L with `MESA_SHADER_CACHE_DISABLE=true`.
+* Merged profile: 7,688 functions, 2,017,384 bytes,
+  sha256 `b5f69f90be8f86df71d95598342178823c45243e38539d53a6c90f361bea53f8`.
+* PGO driver: `-fprofile-use`, `--emit-relocs`, symbols kept,
+  sha256 `24f9c3bb0692f6e959ba1ad9c7905a9704fc67f0c1fa2049a86a9bc97693ae9c`.
+* BOLT profile: 92K `cycles:u` samples at 4 kHz recorded with `perf` 6.8 while
+  the trainer ran against that exact PGO binary; build-id matched,
+  sha256 `4efca596645a4b20493c27fabab6f9ef3ab32774108b1329b840c72f6625c3df`.
+* BOLT `d8003a456d14a3deb8054cdaa529ffbf02d9b262`: 427 functions with
+  non-empty profile, block layout of 147 functions reordered, hot text
+  0xa00000-0xaa3490.
+* Final artifact: sha256 `ee8c3caa364b1e93be99435f36637269a1c3e172cd87c79008fcc6f133cdcfef`,
+  14,913,928 bytes.
+
+### Notes
+
+* ARM has no LBR, so the `perf` profile has sampled IPs but no branch stacks.
+  The build therefore uses `-reorder-functions=exec-count` (sample sums) and
+  `-reorder-blocks=normal` (block counts from sampled IPs); `hfsort`, `ext-tsp`
+  and `profile2` splitting are not used and no LBR-based gain is claimed.
+* BOLT's rewritten hot segment only survives `llvm-strip` with
+  `--use-gnu-stack`. Without it, strip moves the segment without updating
+  `p_offset` and Android's linker rejects the file with `missing PT_DYNAMIC`.
+  `scripts/check-elf-layout.sh` now gates every BOLT output.
+
 ## [27.0.0-r3] - 2026-12-12
 
 First public r3 build: Mesa-aligned versioning, an adrenotools package for
