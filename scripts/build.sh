@@ -76,10 +76,12 @@ log "Mesa $MESA_VERSION @ $MESA_COMMIT"
 
 # --------------------------------------------------------------- patches
 # Mesa is a managed dependency. Reset tracked files to the pinned commit and
-# apply the project patches, so builds never inherit a dirty Mesa tree from an
-# earlier experimental patch. Untracked files are left alone.
+# drop files created by our own patches, so builds never inherit a dirty Mesa
+# tree from an earlier run. Patch 0003 adds a new file, and git reset --hard
+# alone would leave it behind.
 PATCH_DIR="$ROOT/patches"
 git -C "$MESA_DIR" reset --hard "$MESA_COMMIT" >/dev/null
+git -C "$MESA_DIR" clean -fdq
 if [ -d "$PATCH_DIR" ]; then
   shopt -s nullglob
   for p in "$PATCH_DIR"/*.patch; do

@@ -67,7 +67,7 @@ tree to the pinned commit with `git reset --hard`, then applies every
 `patches/*.patch` in filename order. A patch that does not apply aborts the
 build instead of silently producing an unpatched driver.
 
-The three shipped patches are documented in
+The four shipped patches are documented in
 [../patches/README.md](../patches/README.md):
 
 * `0001` fixes UBWC detection in the fallback gralloc backend on Android 16
@@ -81,6 +81,10 @@ The three shipped patches are documented in
   layout, and reports compressed `NV12`; `fdl6_layout_image()` then places the
   UBWC metadata before the data offset that gralloc reports. This is what lets
   hwui stay on its Vulkan pipeline when it samples video frames.
+* `0004` describes legacy `HAL_PIXEL_FORMAT_YV12` buffers. QTI devices expose
+  no legacy gralloc HAL module, so the fallback backend has no `lock_ycbcr` to
+  ask; the same `libgrallocutils.so` helper supplies the three plane strides
+  and offsets instead.
 
 Do not edit `src/mesa` by hand: the next build resets it. Add a patch file
 instead.

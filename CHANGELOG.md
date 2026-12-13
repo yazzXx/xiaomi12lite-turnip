@@ -4,6 +4,50 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [27.0.0-r4] - 2026-12-13
+
+Fix for the second hwui abort reported against r3: the public legacy planar
+YV12 format, used for software-decoded and some camera video buffers.
+
+### Fixed
+
+* **`Invalid GrBackendFormat. GrBackendApi==1, AHardwareBuffer_Format==842094169`
+  abort** when hwui samples a YV12 AHardwareBuffer. `842094169` is
+  `0x32315659`, the public `HAL_PIXEL_FORMAT_YV12`.
+  * Root cause: this device exposes no legacy gralloc HAL module.
+    `hw_get_module("gralloc")` resolves to the AOSP `gralloc.default.so` stub,
+    whose `lock_ycbcr` is `NULL`, and the generic `u_gralloc` fallback backend
+    can only describe planar YUV through `lock_ycbcr`. Importing a YV12 buffer
+    therefore failed inside `vkGetAndroidHardwareBufferPropertiesANDROID()`,
+    which returned `VK_ERROR_INVALID_EXTERNAL_HANDLE`. Skia turns that into an
+    empty `GrBackendFormat` and hwui aborts.
+  * Patch `0004` teaches the existing QTI helper (`u_gralloc_qti.c`) about
+    `HAL_PIXEL_FORMAT_YV12`. The format is mapped to `DRM_FORMAT_YVU420` and
+    the layout comes from Qualcomm's `libgrallocutils.so`:
+    `gralloc::GetBufferLayout()` has an explicit `0x32315659` branch that
+    reports the Y, V and U planes of the single dma-buf as three linear
+    planes. No `lock_ycbcr` call, no binder and no mapper service are needed.
+  * The r3 Venus/UBWC video path is unchanged, and the new branch fails softly
+    back to the generic backend if the vendor helper rejects a handle.
+
+### Notes
+
+* Validated against the vendor library from this phone: a YV12 handle is
+  reported as `fourcc=0x32315659`, linear modifier, three planes
+  (1920x1080 Y at offset 0, 960x540 V at 2073600, 960x540 U at 2592000), and
+  the rebuilt driver still prints `verification: ok` in the GPU trainer.
+  The build chroot has no Android services, so a live `AHardwareBuffer`
+  allocation and the hwui path itself cannot be exercised there.
+
+### Changed
+
+* `scripts/build.sh` now runs `git clean -fd` on the Mesa tree before applying
+  the patches. Patch `0003` adds a file, so a build started after a manual or
+  interrupted run used to abort with "already exists in working directory".
+* `module.prop` is **Turnip Vulkan Driver 27.0.0-r4 for Xiaomi 12 Lite**
+  (author **Brunch**), `version=27.0.0-r4`, `versionCode=270004`. The `id`
+  stays `xiaomi12lite_turnip`, so this is a normal in-place update over r3.
+
 ## [27.0.0-r3] - 2026-12-12
 
 First public r3 build: Mesa-aligned versioning, an adrenotools package for

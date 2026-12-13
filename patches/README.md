@@ -117,3 +117,20 @@ Together with the RGB-only guard from `0002`, this means Turnip never *asks*
 for a compressed YUV buffer, but can still sample one that was produced by the
 vendor stack. hwui can therefore stay on its Vulkan pipeline; no
 `debug.hwui.renderer` override is needed.
+
+## `0004-u_gralloc-describe-legacy-yv12-ahardwarebuffers.patch`
+
+Describes `HAL_PIXEL_FORMAT_YV12` (`0x32315659`) AHardwareBuffers. The format
+is public, but the generic fallback backend can only describe planar YUV
+through `gralloc_module_t::lock_ycbcr`, and on QTI devices
+`hw_get_module("gralloc")` resolves to the AOSP `gralloc.default.so` stub,
+whose `lock_ycbcr` is `NULL`. Every YV12 buffer therefore failed with
+`VK_ERROR_INVALID_EXTERNAL_HANDLE`, and hwui aborted with
+`Invalid GrBackendFormat ... AHardwareBuffer_Format==842094169`
+(`0x32315659`).
+
+`gralloc::GetDRMFormat()` has no DRM code for the legacy format, so the patch
+maps it to `DRM_FORMAT_YVU420` explicitly. `gralloc::GetBufferLayout()` has an
+explicit `0x32315659` branch and returns the Y, V and U planes of the single
+dma-buf, which the patch reports as three linear planes. The Venus UBWC path
+from `0003` is untouched.

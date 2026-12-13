@@ -1,0 +1,102 @@
+--- a/src/util/u_gralloc/u_gralloc_qti.c
++++ b/src/util/u_gralloc/u_gralloc_qti.c
+@@ -19,6 +19,16 @@
+  * lazily (never at link time, it is a vendor library) and ask it for the DRM
+  * format and plane layout.  Any failure leaves the generic backend in charge,
+  * so this can only ever add support.
++ *
++ * HAL_PIXEL_FORMAT_YV12 is handled here as well.  It is a public AOSP format,
++ * but the generic fallback backend can only describe it through
++ * gralloc_module_t::lock_ycbcr, and QTI devices do not expose a gralloc HAL
++ * module at all (allocation and metadata live behind the gralloc4 mapper
++ * service), so that call is unavailable and every YV12 AHardwareBuffer used
++ * to be rejected with VK_ERROR_INVALID_EXTERNAL_HANDLE.  Skia turns that into
++ * an empty GrBackendFormat and hwui aborts with "Invalid GrBackendFormat".
++ * GetBufferLayout() does know the format (see its explicit 0x32315659 branch)
++ * and returns the three planes, so use it instead.
+  */
+ 
+ #include "u_gralloc_internal.h"
+@@ -36,6 +46,10 @@
+  */
+ #define HAL_PIXEL_FORMAT_YCbCr_420_SP_VENUS_UBWC 0x7fa30c06
+ 
++#ifndef HAL_PIXEL_FORMAT_YV12
++#define HAL_PIXEL_FORMAT_YV12 0x32315659
++#endif
++
+ typedef void (*qti_get_drm_format_fn)(uint32_t format, uint32_t flags,
+                                       uint32_t *drm_fourcc,
+                                       uint64_t *drm_modifier);
+@@ -86,7 +100,10 @@
+ u_gralloc_qti_get_buffer_info(struct u_gralloc_buffer_handle *hnd,
+                               struct u_gralloc_buffer_basic_info *out)
+ {
+-   if (hnd->hal_format != HAL_PIXEL_FORMAT_YCbCr_420_SP_VENUS_UBWC)
++   const bool is_yv12 = hnd->hal_format == HAL_PIXEL_FORMAT_YV12;
++
++   if (!is_yv12 &&
++       hnd->hal_format != HAL_PIXEL_FORMAT_YCbCr_420_SP_VENUS_UBWC)
+       return -ENOENT;
+ 
+    if (!hnd->handle || hnd->handle->numFds < 1)
+@@ -99,19 +116,52 @@
+    uint32_t drm_fourcc = 0;
+    uint64_t drm_modifier = DRM_FORMAT_MOD_INVALID;
+ 
+-   /* The format already selects the compressed variant, do not depend on the
+-    * private flag word (some gralloc versions do not set it on imported
+-    * handles).
+-    */
+-   qti_get_drm_format(hnd->hal_format, 0, &drm_fourcc, &drm_modifier);
++   if (is_yv12) {
++      /* GetDRMFormat() has no DRM fourcc for the legacy planar YV12 format and
++       * returns the HAL format code unchanged, so map it here.  DRM calls the
++       * equivalent Y/V/U layout DRM_FORMAT_YVU420.
++       */
++      drm_fourcc = DRM_FORMAT_YVU420;
++      drm_modifier = DRM_FORMAT_MOD_LINEAR;
++   } else {
++      /* The format already selects the compressed variant, do not depend on the
++       * private flag word (some gralloc versions do not set it on imported
++       * handles).
++       */
++      qti_get_drm_format(hnd->hal_format, 0, &drm_fourcc, &drm_modifier);
+ 
+-   if (drm_fourcc != DRM_FORMAT_NV12)
+-      return -ENOENT;
++      if (drm_fourcc != DRM_FORMAT_NV12)
++         return -ENOENT;
++   }
+ 
+    uint32_t strides[4] = {0}, offsets[4] = {0}, num_planes = 0;
+    if (qti_get_buffer_layout((void *)hnd->handle, strides, offsets, &num_planes) != 0)
+       return -ENOENT;
+ 
++   if (is_yv12) {
++      /* GetBufferLayout() has an explicit HAL_PIXEL_FORMAT_YV12 branch and
++       * reports the Y, V and U planes of the single dma-buf that backs the
++       * buffer.  YV12 is a single-buffer format, so a multi-fd handle cannot
++       * be described this way.
++       */
++      if (hnd->handle->numFds != 1 || num_planes != 3 ||
++          strides[0] == 0 || strides[1] == 0 || strides[2] == 0)
++         return -ENOENT;
++
++      out->drm_fourcc = drm_fourcc;
++      out->modifier = drm_modifier;
++      out->num_planes = 3;
++
++      for (unsigned i = 0; i < 3; i++) {
++         /* Plane 0 legitimately starts at offset 0. */
++         out->fds[i] = hnd->handle->data[0];
++         out->offsets[i] = offsets[i];
++         out->strides[i] = strides[i];
++      }
++
++      return 0;
++   }
++
+    if (num_planes != 2 || strides[0] == 0 || strides[1] == 0)
+       return -ENOENT;
+ 

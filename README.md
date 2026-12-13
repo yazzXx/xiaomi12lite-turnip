@@ -106,6 +106,7 @@ patches/
   0001-...patch         modern Qualcomm UBWC detection without the gmsm magic
   0002-...patch         request UBWC-compressed swapchain buffers
   0003-...patch         import Qualcomm-private YUV buffers (video/camera)
+  0004-...patch         describe legacy YV12 AHardwareBuffers
 docs/
   DEVICE.md          verified device facts and stock-driver analysis
   BUILD.md           build environment, flags, internals
