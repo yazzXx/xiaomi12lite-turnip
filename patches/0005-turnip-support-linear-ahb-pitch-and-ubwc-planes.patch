@@ -1,0 +1,269 @@
+diff --git a/src/freedreno/fdl/fd6_layout.c b/src/freedreno/fdl/fd6_layout.c
+--- a/src/freedreno/fdl/fd6_layout.c
++++ b/src/freedreno/fdl/fd6_layout.c
+@@ -218,8 +218,26 @@
+    if (explicit_layout) {
+       offset = explicit_layout->offset;
+       layout->pitch0 = explicit_layout->pitch;
+-      if (align(layout->pitch0, 1 << layout->pitchalign) != layout->pitch0)
+-         return false;
++      if (align(layout->pitch0, 1 << layout->pitchalign) != layout->pitch0) {
++         /* Imported linear buffers (for example Android YV12 AHardwareBuffers)
++          * only guarantee a byte pitch that is aligned to the texel size, not
++          * to the 64-byte alignment FDL picks for allocated images.  The PITCH
++          * descriptor field holds the full byte pitch, so a smaller alignment
++          * is representable.  Relax only single-mip linear layouts; tiled and
++          * UBWC layouts still need the strict alignment because their size and
++          * mipmap descriptors depend on it.  Use the largest power of two that
++          * divides the imported pitch (ctz) so that fdl_pitch() returns the
++          * imported pitch unchanged.
++          */
++         if (layout->tile_mode != TILE6_LINEAR || params->mip_levels != 1)
++            return false;
++
++         if (layout->pitch0 != 0) {
++            uint32_t pitchalign = (uint32_t)ffs(layout->pitch0 & -layout->pitch0) - 1;
++            if (pitchalign < layout->pitchalign)
++               layout->pitchalign = pitchalign;
++         }
++      }
+    }
+ 
+    uint32_t ubwc_width0 = params->width0;
+diff --git a/src/freedreno/fdl/fd6_view.cc b/src/freedreno/fdl/fd6_view.cc
+--- a/src/freedreno/fdl/fd6_view.cc
++++ b/src/freedreno/fdl/fd6_view.cc
+@@ -293,7 +293,7 @@
+          A6XX_TEX_MEMOBJ_1_WIDTH(width) | A6XX_TEX_MEMOBJ_1_HEIGHT(height) |
+          COND(is_mutable, A6XX_TEX_MEMOBJ_1_MUTABLEEN);
+       view->descriptor[2] =
+-         A6XX_TEX_MEMOBJ_2_PITCHALIGN(layout->pitchalign - 6) |
++         A6XX_TEX_MEMOBJ_2_PITCHALIGN(MAX2(layout->pitchalign, 6) - 6) |
+          A6XX_TEX_MEMOBJ_2_PITCH(pitch) |
+          A6XX_TEX_MEMOBJ_2_TYPE(fdl6_tex_type(args->type, false));
+       view->descriptor[3] = A6XX_TEX_MEMOBJ_3_ARRAY_PITCH(layer_size);
+@@ -423,7 +423,7 @@
+          return;
+       } else {
+          descriptor[1] |= A8XX_TEX_MEMOBJ_1_DEPTH(depth);
+-         descriptor[6] |= A8XX_TEX_MEMOBJ_6_MIN_LINE_OFFSET(layout->pitchalign - 6);
++         descriptor[6] |= A8XX_TEX_MEMOBJ_6_MIN_LINE_OFFSET(MAX2(layout->pitchalign, 6) - 6);
+          if (args->filter_width) {
+             descriptor[5] |= A8XX_TEX_MEMOBJ_5_FILTER_SIZE_X(args->filter_width) |
+                            A8XX_TEX_MEMOBJ_5_FILTER_SIZE_Y(args->filter_height) |
+diff --git a/src/util/u_gralloc/u_gralloc_qti.c b/src/util/u_gralloc/u_gralloc_qti.c
+--- a/src/util/u_gralloc/u_gralloc_qti.c
++++ b/src/util/u_gralloc/u_gralloc_qti.c
+@@ -51,6 +51,7 @@
+ 
+ #include <dlfcn.h>
+ #include <errno.h>
++#include <inttypes.h>
+ #include <stddef.h>
+ #include <stdint.h>
+ #include <stdio.h>
+@@ -393,7 +394,7 @@
+    if (is_yv12)
+       return qti_describe_yv12(hnd, out);
+ 
+-   if (!qti_get_drm_format || !qti_get_buffer_layout)
++   if (!qti_get_drm_format)
+       return -ENOSYS;
+ 
+    uint32_t drm_fourcc = 0;
+@@ -408,27 +409,100 @@
+    if (drm_fourcc != DRM_FORMAT_NV12)
+       return -ENOENT;
+ 
++   out->drm_fourcc = drm_fourcc;
++   out->modifier = DRM_FORMAT_MOD_QCOM_COMPRESSED;
++   out->num_planes = 2;
++   out->fds[0] = out->fds[1] = hnd->handle->data[0];
++
++   const uint64_t base = qti_handle_u64(hnd->handle, QTI_HANDLE_BASE_OFFSET);
++
++   /* GetBufferLayout() deliberately reports zero plane offsets for compressed
++    * (UBWC) buffers: it only reports usable byte offsets for linear layouts.
++    * A VENUS_UBWC buffer imported through Vulkan still needs the offsets of
++    * the data planes (the UBWC metadata sits just before each one), so ask
++    * GetYUVPlaneInfo() first.  It returns the Y and interleaved Cb data
++    * addresses, which are turned into offsets relative to the handle base.
++    */
++   if (qti_get_yuv_plane_info) {
++      struct qti_android_ycbcr ycbcr;
++      memset(&ycbcr, 0, sizeof(ycbcr));
++
++      const int rc = qti_get_yuv_plane_info(hnd->handle, &ycbcr);
++      if (rc == 0 && ycbcr.y != NULL && ycbcr.cb != NULL &&
++          ycbcr.ystride != 0 && ycbcr.cstride != 0) {
++         const uint64_t y = (uint64_t)(uintptr_t)ycbcr.y;
++         const uint64_t cb = (uint64_t)(uintptr_t)ycbcr.cb;
++         const uint64_t ref = (base != 0 && y >= base) ? base : 0;
++         const uint64_t oy = y - ref;
++         const uint64_t ocb = cb - ref;
++
++         if (ocb > oy && ocb <= UINT32_MAX) {
++            out->offsets[0] = (uint32_t)oy;
++            out->offsets[1] = (uint32_t)ocb;
++            out->strides[0] = (uint32_t)ycbcr.ystride;
++            out->strides[1] = (uint32_t)ycbcr.cstride;
++
++            static bool logged_venus;
++            if (!logged_venus) {
++               logged_venus = true;
++               mesa_logi("QTI gralloc: VENUS_UBWC AHardwareBuffer described by "
++                         "GetYUVPlaneInfo (%ux%u, strides=%u/%u, "
++                         "offsets=%u/%u, base=%#" PRIx64 ")",
++                         qti_handle_u32(hnd->handle, QTI_HANDLE_WIDTH_OFFSET),
++                         qti_handle_u32(hnd->handle, QTI_HANDLE_HEIGHT_OFFSET),
++                         (unsigned)out->strides[0],
++                         (unsigned)out->strides[1],
++                         (unsigned)out->offsets[0],
++                         (unsigned)out->offsets[1], base);
++            }
++            return 0;
++         }
++      }
++
++      static bool logged_venus_yuv_failure;
++      if (!logged_venus_yuv_failure) {
++         logged_venus_yuv_failure = true;
++         mesa_logw("QTI gralloc: GetYUVPlaneInfo did not describe the "
++                   "VENUS_UBWC buffer (rc=%d, y=%p cb=%p, ystride=%zu "
++                   "cstride=%zu, base=%#" PRIx64 ")",
++                   rc, ycbcr.y, ycbcr.cb, ycbcr.ystride, ycbcr.cstride, base);
++      }
++   }
++
++   if (!qti_get_buffer_layout)
++      return -ENOSYS;
++
+    uint32_t strides[4] = {0}, offsets[4] = {0}, num_planes = 0;
+-   if (qti_get_buffer_layout((void *)hnd->handle, strides, offsets, &num_planes) != 0)
++   if (qti_get_buffer_layout((void *)hnd->handle, strides, offsets,
++                             &num_planes) != 0)
+       return -ENOENT;
+ 
+    if (num_planes != 2 || strides[0] == 0 || strides[1] == 0)
+       return -ENOENT;
+ 
+-   out->drm_fourcc = drm_fourcc;
+-   out->modifier = DRM_FORMAT_MOD_QCOM_COMPRESSED;
+-   out->num_planes = 2;
+-
+-   for (unsigned i = 0; i < 2; i++) {
+-      /* The offsets reported by gralloc point at the pixel data, the driver
+-       * places the UBWC metadata just before it.
+-       */
+-      if (offsets[i] == 0)
+-         return -ENOENT;
+-
+-      out->fds[i] = hnd->handle->data[0];
+-      out->offsets[i] = offsets[i];
+-      out->strides[i] = strides[i];
++   out->strides[0] = strides[0];
++   out->strides[1] = strides[1];
++   out->offsets[0] = offsets[0];
++   out->offsets[1] = offsets[1];
++
++   /* For compressed buffers GetBufferLayout() zeroes both offsets.  Keep the
++    * description (so that vkGetAndroidHardwareBufferPropertiesANDROID still
++    * succeeds and Skia never builds an invalid GrBackendFormat) but the
++    * subsequent explicit-layout import will reject the disjoint planes.  Log
++    * it so the remaining failure is identifiable on a device.
++    */
++   static bool logged_venus_layout;
++   if (!logged_venus_layout) {
++      logged_venus_layout = true;
++      if (offsets[0] == 0 || offsets[1] == 0)
++         mesa_logw("QTI gralloc: VENUS_UBWC AHardwareBuffer has no usable "
++                   "plane offsets from GetBufferLayout (strides=%u/%u, "
++                   "offsets=%u/%u)", strides[0], strides[1], offsets[0],
++                   offsets[1]);
++      else
++         mesa_logi("QTI gralloc: VENUS_UBWC AHardwareBuffer described by "
++                   "GetBufferLayout (strides=%u/%u, offsets=%u/%u)",
++                   strides[0], strides[1], offsets[0], offsets[1]);
+    }
+ 
+    return 0;
+diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
+--- a/src/vulkan/runtime/vk_android.c
++++ b/src/vulkan/runtime/vk_android.c
+@@ -152,6 +152,18 @@
+       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    }
+ 
++   static bool logged_explicit_layout;
++   if (!logged_explicit_layout) {
++      logged_explicit_layout = true;
++      mesa_logi("AHB explicit layout: fourcc=%#x modifier=%#llx planes=%u "
++                "offsets=%u/%u/%u strides=%u/%u/%u",
++                info.drm_fourcc, (unsigned long long)info.modifier,
++                info.num_planes, (unsigned)info.offsets[0],
++                (unsigned)info.offsets[1], (unsigned)info.offsets[2],
++                (unsigned)info.strides[0], (unsigned)info.strides[1],
++                (unsigned)info.strides[2]);
++   }
++
+    if (info.num_planes > max_planes) {
+       mesa_loge("info.num_planes(%u) > max_planes(%u) unsupported",
+                 info.num_planes, max_planes);
+@@ -1108,6 +1120,21 @@
+       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    }
+ 
++   static bool logged_ahb_info;
++   if (!logged_ahb_info) {
++      logged_ahb_info = true;
++      mesa_logi("AHB basic info: %ux%u format=%#x stride=%u fourcc=%#x "
++                "modifier=%#llx planes=%u offsets=%u/%u/%u/%u "
++                "strides=%u/%u/%u/%u",
++                desc.width, desc.height, desc.format, desc.stride,
++                info.drm_fourcc, (unsigned long long)info.modifier,
++                info.num_planes, (unsigned)info.offsets[0],
++                (unsigned)info.offsets[1], (unsigned)info.offsets[2],
++                (unsigned)info.offsets[3], (unsigned)info.strides[0],
++                (unsigned)info.strides[1], (unsigned)info.strides[2],
++                (unsigned)info.strides[3]);
++   }
++
+    switch (info.drm_fourcc) {
+    case DRM_FORMAT_YVU420:
+       /* Assuming that U and V planes are swapped earlier */
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3820,8 +3820,16 @@
+       const native_handle_t *handle = AHardwareBuffer_getNativeHandle(mem->vk.ahardware_buffer);
+       assert(handle->numFds > 0);
+       size_t size = lseek(handle->data[0], 0, SEEK_END);
++      static bool logged_ahb_alloc;
++      if (!logged_ahb_alloc) {
++         logged_ahb_alloc = true;
++         mesa_logi("AHB alloc: fd=%d size=%zu alignment=%llu", handle->data[0],
++                   size, (unsigned long long)alignment);
++      }
+       result = tu_bo_init_dmabuf(device, &mem->bo, size, alignment, alloc_flags,
+                                  handle->data[0]);
++      if (result != VK_SUCCESS)
++         mesa_loge("AHB alloc: tu_bo_init_dmabuf failed: %d", result);
+ #else
+       result = VK_ERROR_FEATURE_NOT_PRESENT;
+ #endif
+@@ -3888,6 +3896,7 @@
+       result = vk_android_get_ahb_layout(mem->vk.ahardware_buffer, &eci,
+                                          a_plane_layouts, TU_MAX_PLANE_COUNT);
+       if (result != VK_SUCCESS) {
++         mesa_loge("AHB alloc: vk_android_get_ahb_layout failed: %d", result);
+          vk_device_memory_destroy(&device->vk, pAllocator, &mem->vk);
+          return result;
+       }
+@@ -3907,6 +3916,7 @@
+          device, mem->image, mem->image->vk.android_deferred_create_info,
+          eci.drmFormatModifier, a_plane_layouts, TU_IMAGE_ID_ASSIGN);
+       if (result != VK_SUCCESS) {
++         mesa_loge("AHB alloc: tu_image_init failed: %d", result);
+          vk_device_memory_destroy(&device->vk, pAllocator, &mem->vk);
+          return result;
+       }

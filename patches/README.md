@@ -134,3 +134,50 @@ maps it to `DRM_FORMAT_YVU420` explicitly. `gralloc::GetBufferLayout()` has an
 explicit `0x32315659` branch and returns the Y, V and U planes of the single
 dma-buf, which the patch reports as three linear planes. The Venus UBWC path
 from `0003` is untouched.
+
+## `0005-turnip-support-linear-ahb-pitch-and-ubwc-planes.patch`
+
+Two independent import failures, both visible only after `0003`/`0004` made the
+buffers describable.
+
+### Linear AHardwareBuffer pitch
+
+`fdl6_layout_image()` required every explicit pitch to be aligned to the
+64-byte tiling alignment FDL picks for allocated images. Imported linear YUV
+buffers are only guaranteed to be aligned to their texel size. On the device a
+540x960 YV12 buffer has a 576-byte luma pitch (fine) but a 288-byte chroma
+pitch, which is only 32-byte aligned. The layout was rejected with
+`VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT`, Skia's allocation
+failed and hwui aborted with `Invalid GrBackendTexture`.
+
+The patch relaxes the check for single-mip `TILE6_LINEAR` explicit layouts:
+`pitchalign` is lowered to `ctz(pitch)` so `fdl_pitch()` returns the imported
+pitch unchanged. Tiled and UBWC layouts keep the strict 64-byte requirement
+because their size and mipmap descriptors depend on it. The `PITCHALIGN` and
+`MIN_LINE_OFFSET` descriptor fields are clamped to zero so a `pitchalign`
+below 6 cannot underflow into a garbage field; neither field affects a
+single-mip image.
+
+### VENUS_UBWC plane offsets
+
+`GetBufferLayout()` deliberately reports **zero** plane offsets for compressed
+(UBWC) buffers. Its handle flag `PRIV_FLAGS_UBWC_ALIGNED` (`0x08000000`, byte
+`0x1b` bit 3) makes it skip the offset write entirely. The `0003` shim
+rejected zero offsets, so `u_gralloc_get_buffer_basic_info()` failed and
+`vkGetAndroidHardwareBufferPropertiesANDROID()` returned
+`VK_ERROR_INVALID_EXTERNAL_HANDLE`. Skia then built an invalid
+`GrBackendFormat` and dereferenced a null YCbCr conversion info in
+`GrVkCaps::onGetReadSwizzle()` (SIGSEGV in Gallery).
+
+For VENUS_UBWC the shim now asks `gralloc::GetYUVPlaneInfo()` first, which
+reports the Y and interleaved Cb data addresses even for compressed buffers.
+The addresses are converted to offsets relative to the handle base and used
+with `DRM_FORMAT_MOD_QCOM_COMPRESSED`. `GetBufferLayout()` remains as a
+fallback; if it still has no usable offsets the buffer is described anyway, so
+the properties call succeeds and Skia never builds an invalid format (the
+later explicit-layout import then fails cleanly instead of crashing).
+
+The patch also adds one-shot `mesa_logi`/`mesa_loge` diagnostics to the AHB
+properties, explicit-layout and `tu_AllocateMemory` paths so a device logcat
+shows exactly which stage a remaining failure comes from.
+
